@@ -1,8 +1,9 @@
 # Speechara macOS Version History
 
-## 2.0.8 - 2026-12-02
+## 2.0.8 - 2026-12-03
 
 ### Fixed
+- Keep microphone speech in its own transcript and translation turns, marked Me, even when system audio overlaps.
 - Show progress when retrying an AI action in speaking notes.
 
 ## 2.0.7 - 2026-11-19

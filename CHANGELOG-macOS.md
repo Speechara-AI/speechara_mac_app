@@ -1,5 +1,10 @@
 # Speechara macOS Version History
 
+## 2.0.8 - 2026-12-02
+
+### Fixed
+- Show progress when retrying an AI action in speaking notes.
+
 ## 2.0.7 - 2026-11-19
 
 ### Security

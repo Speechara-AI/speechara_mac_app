@@ -496,9 +496,15 @@ struct SpeakingNotesView: View {
                 Text(message).font(.system(size: 11, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if let retryTitle = store.errorRetryTitle {
-                    Button(retryTitle) { Task { await store.retryFailedOperation() } }
-                        .buttonStyle(.link)
-                        .disabled(store.isSaving || store.isTransforming)
+                    let isBusy = store.isSaving || store.isTransforming
+                    Button { Task { await store.retryFailedOperation() } } label: {
+                        HStack(spacing: 6) {
+                            if isBusy { ProgressView().controlSize(.mini) }
+                            Text(retryTitle)
+                        }
+                    }
+                    .buttonStyle(.link)
+                    .disabled(isBusy)
                 }
                 Button { store.clearError() } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain)

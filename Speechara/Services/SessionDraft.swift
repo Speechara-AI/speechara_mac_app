@@ -3,6 +3,7 @@ import Foundation
 struct SessionDraft: Codable {
     struct DraftTurn: Codable {
         let id: UUID
+        var audioSource: String? = nil
         let speakerLabel: String?
         let text: String
         let translationSpeakerLabel: String?

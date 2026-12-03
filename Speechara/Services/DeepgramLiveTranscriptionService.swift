@@ -152,6 +152,8 @@ enum DeepgramTranscriptEvent {
 struct DeepgramTranscriptResult: Sendable {
     let transcript: String
     let speechFinal: Bool
+    let source: LiveAudioSource
+    let start: Double?
 }
 
 actor DeepgramLiveTranscriptionService {
@@ -376,7 +378,7 @@ actor DeepgramLiveTranscriptionService {
                 if firstAudioSentAtUptimeNanoseconds == nil {
                     firstAudioSentAtUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
                 }
-                sentAudioSampleCount += Int64(audioData.count / MemoryLayout<Int16>.size)
+                sentAudioSampleCount += Int64(audioData.count / (MemoryLayout<Int16>.size * MixedAudioStreamMixer.transcriptionChannelCount))
                 sentChunkCount += 1
                 reconnectAttemptCount = 0
                 sendDurationTotalMilliseconds += elapsedMilliseconds
@@ -549,16 +551,20 @@ actor DeepgramLiveTranscriptionService {
             reconnectAttemptCount = 0
             logResultLatencyIfNeeded(results)
             let transcript = Self.transcript(from: results)
-            guard !transcript.isEmpty else {
+            guard let channel = results.channelIndex?.first,
+                  let source = LiveAudioSource(channel: channel),
+                  !transcript.isEmpty || results.speechFinal else {
                 return
             }
 
             let eventResult = DeepgramTranscriptResult(
                 transcript: transcript,
-                speechFinal: results.speechFinal
+                speechFinal: results.speechFinal,
+                source: source,
+                start: results.start
             )
 
-            if results.isFinal {
+            if results.isFinal || results.speechFinal {
                 eventHandler?(.final(eventResult))
             } else {
                 eventHandler?(.interim(eventResult))
@@ -706,7 +712,8 @@ actor DeepgramLiveTranscriptionService {
                 URLQueryItem(name: "language", value: sourceLanguageCode),
                 URLQueryItem(name: "encoding", value: "linear16"),
                 URLQueryItem(name: "sample_rate", value: String(AudioChunkEncoder.targetSampleRate)),
-                URLQueryItem(name: "channels", value: String(AudioChunkEncoder.targetChannelCount)),
+                URLQueryItem(name: "channels", value: String(MixedAudioStreamMixer.transcriptionChannelCount)),
+                URLQueryItem(name: "multichannel", value: "true"),
                 URLQueryItem(name: "interim_results", value: "true"),
                 URLQueryItem(name: "punctuate", value: "true"),
                 URLQueryItem(name: "smart_format", value: "true"),
@@ -752,6 +759,7 @@ private struct DeepgramMessageEnvelope: Decodable {
 private struct DeepgramResultsMessage: Decodable {
     let type: String
     let channel: DeepgramResultsChannel
+    let channelIndex: [Int]?
     let isFinal: Bool
     let speechFinal: Bool
     let start: Double?
@@ -761,6 +769,7 @@ private struct DeepgramResultsMessage: Decodable {
     enum CodingKeys: String, CodingKey {
         case type
         case channel
+        case channelIndex = "channel_index"
         case isFinal = "is_final"
         case speechFinal = "speech_final"
         case start

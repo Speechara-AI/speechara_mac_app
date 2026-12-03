@@ -74,6 +74,7 @@ struct DialogueEntry: Identifiable, Equatable {
 
 private struct SessionTurn: Identifiable, Equatable {
     let id: UUID
+    var source: LiveAudioSource?
     var speakerLabel: String?
     var text: String
     var translationSpeakerLabel: String?
@@ -83,6 +84,7 @@ private struct SessionTurn: Identifiable, Equatable {
 
     init(
         id: UUID = UUID(),
+        source: LiveAudioSource? = nil,
         speakerLabel: String? = nil,
         text: String,
         translationSpeakerLabel: String? = nil,
@@ -91,6 +93,7 @@ private struct SessionTurn: Identifiable, Equatable {
         isClosed: Bool = false
     ) {
         self.id = id
+        self.source = source
         self.speakerLabel = speakerLabel
         self.text = text
         self.translationSpeakerLabel = translationSpeakerLabel
@@ -208,10 +211,11 @@ final class SubtitleViewModel: ObservableObject {
     private var speakerLabelToNumber = [String: Int]()
     private var speakerNumberToLabel = [Int: String]()
     private var nextSpeakerNumber = 1
-    private var lastDeepgramFinalTranscript = ""
+    private var lastDeepgramFinals = [LiveAudioSource: (text: String, start: Double?)]()
+    private var transcriptDrafts = [LiveAudioSource: String]()
     private var nextStableTurnIndex = 0
     private var stableReconstructionTask: Task<Void, Never>?
-    private var utteranceFinalizationTask: Task<Void, Never>?
+    private var utteranceFinalizationTasks = [LiveAudioSource: Task<Void, Never>]()
     private var translationPreparationTask: Task<Void, Never>?
     private var streamingSessionGeneration = UUID()
     private var pendingTranslationDrafts = [UUID: String]()
@@ -624,6 +628,7 @@ final class SubtitleViewModel: ObservableObject {
         try await ensureStreamingSessionStarted()
         try await systemAudioCaptureService.startCapture(recordAudio: false)
         isSystemAudioListening = true
+        await mixedAudioStreamMixer.setSystemEnabled(true)
         status = .listening
         shouldShowMicrophoneOffWarning = !includeMicrophone
         meetingHistoryStartedAt = meetingHistoryStartedAt ?? Date()
@@ -904,8 +909,7 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func clearSubtitles() {
-        utteranceFinalizationTask?.cancel()
-        utteranceFinalizationTask = nil
+        resetLiveTranscriptDrafts()
         stableReconstructionTask?.cancel()
         stableReconstructionTask = nil
         sessionTurns = []
@@ -915,7 +919,6 @@ final class SubtitleViewModel: ObservableObject {
         translatedText = ""
         liveSubtitlePreview = ""
         liveTranslationPreview = ""
-        lastDeepgramFinalTranscript = ""
         nextStableTurnIndex = 0
         pendingTranslationDrafts.removeAll()
         translationPreviewTurnID = nil
@@ -1337,8 +1340,7 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     func updateTranscriptText(_ text: String) {
-        utteranceFinalizationTask?.cancel()
-        utteranceFinalizationTask = nil
+        resetLiveTranscriptDrafts()
         let parsedTurns = parseTranscriptEditorTurns(from: text)
         sessionTurns = parsedTurns
         nextStableTurnIndex = sessionTurns.filter(\.isClosed).count
@@ -1645,9 +1647,9 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func configureMixedAudioOutput() async {
-        await mixedAudioStreamMixer.setOutputHandler { [localAudioRecordingService, liveDeepgramService] audioData in
-            await localAudioRecordingService.appendMixedAudio(audioData)
-            await liveDeepgramService.sendAudio(audioData)
+        await mixedAudioStreamMixer.setOutputHandler { [localAudioRecordingService, liveDeepgramService] output in
+            await localAudioRecordingService.appendMixedAudio(output.recordingPCM)
+            await liveDeepgramService.sendAudio(output.transcriptionPCM)
         }
     }
 
@@ -1658,28 +1660,28 @@ final class SubtitleViewModel: ObservableObject {
             SpeecharaDiagnostics.transcription.debug(
                 "Deepgram interim speechFinal=\(result.speechFinal) text=\(summary, privacy: .public)"
             )
-            applyInterimTranscript(result.transcript)
+            applyInterimTranscript(result.transcript, source: result.source)
         case .final(let result):
             let summary = SpeecharaDiagnostics.textSummary(result.transcript, limit: 240)
             SpeecharaDiagnostics.transcription.notice(
                 "Deepgram final speechFinal=\(result.speechFinal) text=\(summary, privacy: .public)"
             )
-            applyFinalTranscript(result.transcript, speechFinal: result.speechFinal)
+            applyFinalTranscript(result)
         }
     }
 
-    private func applyInterimTranscript(_ transcript: String) {
+    private func applyInterimTranscript(_ transcript: String, source: LiveAudioSource) {
         let normalizedTranscript = normalizedTranscriptFragment(transcript)
         guard !normalizedTranscript.isEmpty else {
             return
         }
 
-        utteranceFinalizationTask?.cancel()
-        let turnID = ensureOpenTurn()
+        let turnID = ensureOpenTurn(for: source)
         let confirmedText = sessionTurns.first(where: { $0.id == turnID })?.text ?? ""
         let completeDraft = mergedText(existing: confirmedText, addition: normalizedTranscript)
-        liveSubtitlePreview = completeDraft
-        scheduleUtteranceFinalization(for: turnID)
+        transcriptDrafts[source] = completeDraft
+        renderTranscriptDrafts()
+        scheduleUtteranceFinalization(for: turnID, source: source)
 
         guard isTranslationAvailable else {
             return
@@ -1690,34 +1692,27 @@ final class SubtitleViewModel: ObservableObject {
         }
     }
 
-    private func applyFinalTranscript(_ transcript: String, speechFinal: Bool) {
-        let normalizedTranscript = normalizedTranscriptFragment(transcript)
+    private func applyFinalTranscript(_ result: DeepgramTranscriptResult) {
+        let source = result.source
+        let normalizedTranscript = normalizedTranscriptFragment(result.transcript)
         guard !normalizedTranscript.isEmpty else {
-            if speechFinal {
-                lastDeepgramFinalTranscript = ""
-                scheduleUtteranceFinalizationForOpenTurn()
+            if result.speechFinal {
+                lastDeepgramFinals[source] = nil
+                finalizeCurrentTurnIfNeeded(for: source)
             }
             return
         }
 
-        utteranceFinalizationTask?.cancel()
+        let previous = lastDeepgramFinals[source]
+        // Different start offsets are independent final segments, even when their text matches.
+        let delta = transcriptDelta(
+            current: normalizedTranscript,
+            previous: previous?.start == result.start ? previous?.text ?? "" : ""
+        )
+        lastDeepgramFinals[source] = result.speechFinal ? nil : (normalizedTranscript, result.start)
 
-        let delta = transcriptDelta(current: normalizedTranscript, previous: lastDeepgramFinalTranscript)
-        lastDeepgramFinalTranscript = normalizedTranscript
-        if speechFinal {
-            // Close the transport-level ASR segment without closing the larger
-            // utterance block that the user sees in the transcript.
-            lastDeepgramFinalTranscript = ""
-        }
-
-        guard !delta.isEmpty else {
-            if speechFinal {
-                scheduleUtteranceFinalizationForOpenTurn()
-            }
-            return
-        }
-
-        let turnID = ensureOpenTurn()
+        guard !delta.isEmpty else { return }
+        let turnID = ensureOpenTurn(for: source)
         appendDeltaToTurn(delta, turnID: turnID)
         rebuildPublishedState()
         scheduleDraftAutosave()
@@ -1726,21 +1721,18 @@ final class SubtitleViewModel: ObservableObject {
         let closesTurn = shouldFinalizeTurn(afterAppending: delta)
             || shouldFinalizeTurnForLength(currentTurnText)
 
-        if isTranslationAvailable, !closesTurn {
-            liveSubtitlePreview = currentTurnText
+        if closesTurn {
+            finalizeCurrentTurnIfNeeded(for: source)
+            return
+        }
+
+        transcriptDrafts[source] = currentTurnText
+        renderTranscriptDrafts()
+        scheduleUtteranceFinalization(for: turnID, source: source)
+        if isTranslationAvailable {
             Task {
                 await liveTranslationService.enqueueInterimChunk(currentTurnText, turnID: turnID)
             }
-        }
-
-        if closesTurn {
-            liveSubtitlePreview = ""
-            finalizeCurrentTurnIfNeeded()
-        } else {
-            if !isTranslationAvailable {
-                liveSubtitlePreview = currentTurnText
-            }
-            scheduleUtteranceFinalization(for: turnID)
         }
     }
 
@@ -1791,14 +1783,21 @@ final class SubtitleViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func ensureOpenTurn() -> UUID {
-        if let lastTurn = sessionTurns.last, !lastTurn.isClosed {
-            return lastTurn.id
+    private func ensureOpenTurn(for source: LiveAudioSource) -> UUID {
+        if let turn = sessionTurns.last(where: { $0.source == source && !$0.isClosed }) {
+            return turn.id
         }
 
-        let turn = SessionTurn(text: "", timestamp: Date(), isClosed: false)
+        let turn = SessionTurn(source: source, speakerLabel: source == .microphone ? SL("Me") : nil, text: "")
         sessionTurns.append(turn)
         return turn.id
+    }
+
+    private func renderTranscriptDrafts() {
+        liveSubtitlePreview = sessionTurns.compactMap { turn in
+            guard !turn.isClosed, let source = turn.source, let text = transcriptDrafts[source] else { return nil }
+            return source == .microphone ? "\(SL("Me")): \(text)" : text
+        }.joined(separator: "\n")
     }
 
     private func appendDeltaToTurn(_ delta: String, turnID: UUID) {
@@ -1848,16 +1847,9 @@ final class SubtitleViewModel: ObservableObject {
             >= Self.maximumUtteranceWordCount
     }
 
-    private func scheduleUtteranceFinalizationForOpenTurn() {
-        guard let turnID = sessionTurns.last(where: { !$0.isClosed })?.id else {
-            return
-        }
-        scheduleUtteranceFinalization(for: turnID)
-    }
-
-    private func scheduleUtteranceFinalization(for turnID: UUID) {
-        utteranceFinalizationTask?.cancel()
-        utteranceFinalizationTask = Task { [weak self] in
+    private func scheduleUtteranceFinalization(for turnID: UUID, source: LiveAudioSource) {
+        utteranceFinalizationTasks[source]?.cancel()
+        utteranceFinalizationTasks[source] = Task { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: Self.utterancePauseNanoseconds)
             } catch {
@@ -1866,27 +1858,31 @@ final class SubtitleViewModel: ObservableObject {
 
             guard !Task.isCancelled,
                   let self,
-                  self.sessionTurns.last?.id == turnID,
-                  self.sessionTurns.last?.isClosed == false else {
+                  self.sessionTurns.contains(where: { $0.id == turnID && !$0.isClosed }) else {
                 return
             }
-            self.finalizeCurrentTurnIfNeeded()
+            self.finalizeCurrentTurnIfNeeded(for: source)
         }
     }
 
-    private func finalizeCurrentTurnIfNeeded() {
-        utteranceFinalizationTask?.cancel()
-        utteranceFinalizationTask = nil
+    private func resetLiveTranscriptDrafts() {
+        utteranceFinalizationTasks.values.forEach { $0.cancel() }
+        utteranceFinalizationTasks.removeAll()
+        lastDeepgramFinals.removeAll()
+        transcriptDrafts.removeAll()
         liveSubtitlePreview = ""
-        guard let lastIndex = sessionTurns.indices.last, !sessionTurns[lastIndex].isClosed else {
-            lastDeepgramFinalTranscript = ""
-            return
-        }
+    }
+
+    private func finalizeCurrentTurnIfNeeded(for source: LiveAudioSource) {
+        utteranceFinalizationTasks.removeValue(forKey: source)?.cancel()
+        transcriptDrafts[source] = nil
+        lastDeepgramFinals[source] = nil
+        renderTranscriptDrafts()
+        guard let lastIndex = sessionTurns.lastIndex(where: { $0.source == source && !$0.isClosed }) else { return }
 
         let trimmedText = sessionTurns[lastIndex].text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else {
-            sessionTurns.removeLast()
-            lastDeepgramFinalTranscript = ""
+            sessionTurns.remove(at: lastIndex)
             rebuildPublishedState()
             return
         }
@@ -1902,7 +1898,6 @@ final class SubtitleViewModel: ObservableObject {
             }
         }
 
-        lastDeepgramFinalTranscript = ""
         rebuildPublishedState()
         scheduleDraftAutosave()
         // Deepgram's final result is the source of truth. A generative cleanup pass
@@ -2196,6 +2191,7 @@ final class SubtitleViewModel: ObservableObject {
         }
 
         isSystemAudioListening = false
+        await mixedAudioStreamMixer.setSystemEnabled(false)
         systemAudioLevel = 0
         systemAudioSignalDetected = false
         lastSystemAudioSignalDate = nil
@@ -2241,6 +2237,7 @@ final class SubtitleViewModel: ObservableObject {
         }
 
         isSystemAudioListening = false
+        await mixedAudioStreamMixer.setSystemEnabled(false)
         systemAudioCaptureService.setLiveAudioDataHandler(nil)
         systemAudioCaptureService.setAudioLevelHandler(nil)
         systemAudioLevel = 0
@@ -2268,7 +2265,11 @@ final class SubtitleViewModel: ObservableObject {
 
         await liveDeepgramService.stop()
         commitPendingTranslationDrafts()
-        finalizeCurrentTurnIfNeeded()
+        let openSources = sessionTurns.filter { !$0.isClosed }.compactMap(\.source)
+        for source in openSources {
+            finalizeCurrentTurnIfNeeded(for: source)
+        }
+        resetLiveTranscriptDrafts()
         await liveTranslationService.resetSession()
         await finalTranslationService.resetSession()
         await mixedAudioStreamMixer.reset()
@@ -2290,7 +2291,6 @@ final class SubtitleViewModel: ObservableObject {
         liveTranslationPreview = ""
         pendingTranslationDrafts.removeAll()
         translationPreviewTurnID = nil
-        lastDeepgramFinalTranscript = ""
         scheduleBillingUsageEventSyncIfNeeded()
         status = markStopped ? .stopped : .idle
         persistDraftIfNeeded()
@@ -2334,7 +2334,7 @@ final class SubtitleViewModel: ObservableObject {
         microphoneSignalDetected = false
         pendingTranslationDrafts.removeAll()
         translationPreviewTurnID = nil
-        lastDeepgramFinalTranscript = ""
+        resetLiveTranscriptDrafts()
     }
 
     private func resetMicrophoneService() {
@@ -2351,8 +2351,7 @@ final class SubtitleViewModel: ObservableObject {
             guard isTranslationOutputCompatible(translation, kind: "preview", turnID: turnID) else {
                 return
             }
-            if let turn = sessionTurns.first(where: { $0.id == turnID }),
-               turn.isClosed {
+            guard let turn = sessionTurns.first(where: { $0.id == turnID }), !turn.isClosed else {
                 SpeecharaDiagnostics.translation.debug(
                     "ignored late preview for closed turn=\(turnID.uuidString)"
                 )
@@ -2360,7 +2359,8 @@ final class SubtitleViewModel: ObservableObject {
             }
             pendingTranslationDrafts[turnID] = translation
             translationPreviewTurnID = turnID
-            liveTranslationPreview = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            liveTranslationPreview = turn.source == .microphone && !text.isEmpty ? "\(SL("Me")): \(text)" : text
         case .completed(let turnID, let translation):
             guard isTranslationOutputCompatible(translation, kind: "final", turnID: turnID) else {
                 return
@@ -2582,11 +2582,9 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func removeUnsupportedSpeakerLabels() {
-        // Deepgram diarization is intentionally disabled for this client. Until the
-        // app has a real speaker-identification source, labels inferred by an AI
-        // cleanup pass are misleading and must never reach the UI or saved history.
+        // Only the local microphone channel has a known label.
         for index in sessionTurns.indices {
-            sessionTurns[index].speakerLabel = nil
+            sessionTurns[index].speakerLabel = sessionTurns[index].source == .microphone ? SL("Me") : nil
             sessionTurns[index].translationSpeakerLabel = nil
         }
     }
@@ -2636,9 +2634,11 @@ final class SubtitleViewModel: ObservableObject {
         if let labelMatch = line.firstMatch(of: /^([^:\[][^:]{0,80}):\s*(.*)$/) {
             let label = String(labelMatch.1).trimmingCharacters(in: .whitespacesAndNewlines)
             let text = String(labelMatch.2).trimmingCharacters(in: .whitespacesAndNewlines)
+            let isMicrophone = label == SL("Me") || label == "Me"
             return SessionTurn(
-                speakerLabel: label.isEmpty ? nil : label,
-                text: text,
+                source: isMicrophone ? .microphone : nil,
+                speakerLabel: isMicrophone ? SL("Me") : nil,
+                text: isMicrophone ? text : line,
                 timestamp: timestamp ?? Date(),
                 isClosed: true
             )
@@ -3022,6 +3022,7 @@ final class SubtitleViewModel: ObservableObject {
 
             return SessionTurn(
                 id: turn.id,
+                source: turn.audioSource.flatMap(LiveAudioSource.init(rawValue:)),
                 speakerLabel: turn.speakerLabel,
                 text: turn.text,
                 translationSpeakerLabel: turn.translationSpeakerLabel,
@@ -3065,6 +3066,7 @@ final class SubtitleViewModel: ObservableObject {
             turns: sessionTurns.map { turn in
                 SessionDraft.DraftTurn(
                     id: turn.id,
+                    audioSource: turn.source?.rawValue,
                     speakerLabel: turn.speakerLabel,
                     text: turn.text,
                     translationSpeakerLabel: turn.translationSpeakerLabel,

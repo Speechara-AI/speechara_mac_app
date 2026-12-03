@@ -1,6 +1,25 @@
 import Foundation
 
+enum LiveAudioSource: String, Codable, Sendable {
+    case system
+    case microphone
+
+    init?(channel: Int) {
+        switch channel {
+        case 0: self = .system
+        case 1: self = .microphone
+        default: return nil
+        }
+    }
+}
+
 actor MixedAudioStreamMixer {
+    struct Output: Sendable {
+        let transcriptionPCM: Data
+        let recordingPCM: Data
+    }
+
+    static let transcriptionChannelCount = 2
     // 1,024 samples at 16 kHz is 64 ms, within Deepgram's recommended
     // 20–100 ms streaming buffer range.
     private static let chunkSampleCount = 1024
@@ -12,9 +31,11 @@ actor MixedAudioStreamMixer {
 
     private var systemSamples: ArraySlice<Int16> = []
     private var microphoneSamples: ArraySlice<Int16> = []
-    private var pendingOutputChunks = [Data]()
+    private var pendingOutputChunks = [Output]()
+    private var systemEnabled = false
     private var microphoneEnabled = false
-    private var outputHandler: (@Sendable (Data) async -> Void)?
+    private var outputHandler: (@Sendable (Output) async -> Void)?
+    private var alignmentTask: Task<Void, Never>?
     private var outputLoopTask: Task<Void, Never>?
     private var outputLoopGeneration = UUID()
     private var outputDrainContinuations = [CheckedContinuation<Void, Never>]()
@@ -24,7 +45,7 @@ actor MixedAudioStreamMixer {
     private var producedChunkCount = 0
     private var deliveredChunkCount = 0
 
-    func setOutputHandler(_ handler: (@Sendable (Data) async -> Void)?) {
+    func setOutputHandler(_ handler: (@Sendable (Output) async -> Void)?) {
         outputHandler = handler
 
         if handler == nil {
@@ -38,8 +59,11 @@ actor MixedAudioStreamMixer {
         systemSamples.removeAll(keepingCapacity: false)
         microphoneSamples.removeAll(keepingCapacity: false)
         pendingOutputChunks.removeAll(keepingCapacity: false)
+        systemEnabled = false
         microphoneEnabled = false
         outputHandler = nil
+        alignmentTask?.cancel()
+        alignmentTask = nil
         stopOutputLoop()
         lastDiagnosticsDate = Date()
         receivedSystemSampleCount = 0
@@ -48,15 +72,20 @@ actor MixedAudioStreamMixer {
         deliveredChunkCount = 0
     }
 
+    func setSystemEnabled(_ enabled: Bool) {
+        systemEnabled = enabled
+        enqueueAvailableChunks(force: false)
+        startOutputLoopIfNeeded()
+    }
+
     func setMicrophoneEnabled(_ enabled: Bool) {
         microphoneEnabled = enabled
         SpeecharaDiagnostics.audio.notice(
             "mixer microphone enabled=\(enabled) systemBuffered=\(self.systemSamples.count) microphoneBuffered=\(self.microphoneSamples.count)"
         )
 
-        if !enabled {
-            microphoneSamples.removeAll(keepingCapacity: false)
-        }
+        enqueueAvailableChunks(force: false)
+        startOutputLoopIfNeeded()
     }
 
     func appendSystemAudio(_ audioData: Data) async {
@@ -113,14 +142,22 @@ actor MixedAudioStreamMixer {
         resumeOutputDrainContinuations()
     }
 
-    private func enqueueAvailableChunks(force: Bool) {
+    private func enqueueAvailableChunks(force: Bool, alignmentTimedOut: Bool = false) {
         while shouldEmitChunk(force: force) {
-            let sampleCount = nextChunkSampleCount(force: force)
-            let mixedAudio = mixChunk(sampleCount: sampleCount)
-            guard !mixedAudio.isEmpty else {
-                continue
+            if !force, !alignmentTimedOut, systemEnabled, microphoneEnabled,
+               min(systemSamples.count, microphoneSamples.count) < Self.chunkSampleCount,
+               max(systemSamples.count, microphoneSamples.count) < Self.chunkSampleCount * 2 {
+                // The capture callbacks have separate clocks. Let the other source catch up
+                // briefly, then pad with silence so a quiet or stalled source can't block STT.
+                if alignmentTask == nil {
+                    alignmentTask = Task { [weak self] in
+                        do { try await Task.sleep(nanoseconds: 64_000_000) } catch { return }
+                        await self?.flushUnalignedAudio()
+                    }
+                }
+                return
             }
-            pendingOutputChunks.append(mixedAudio)
+            pendingOutputChunks.append(makeChunk(sampleCount: nextChunkSampleCount(force: force)))
             producedChunkCount += 1
             if pendingOutputChunks.count > Self.maximumPendingOutputChunks {
                 let numberToDrop = pendingOutputChunks.count - Self.maximumPendingOutputChunks
@@ -130,6 +167,14 @@ actor MixedAudioStreamMixer {
                 )
             }
         }
+        alignmentTask?.cancel()
+        alignmentTask = nil
+    }
+
+    private func flushUnalignedAudio() {
+        alignmentTask = nil
+        enqueueAvailableChunks(force: false, alignmentTimedOut: true)
+        startOutputLoopIfNeeded()
     }
 
     private func runOutputLoop(generation: UUID) async {
@@ -175,7 +220,7 @@ actor MixedAudioStreamMixer {
     }
 
     private func shouldEmitChunk(force: Bool) -> Bool {
-        let availableSampleCount = max(systemSamples.count, microphoneEnabled ? microphoneSamples.count : 0)
+        let availableSampleCount = max(systemSamples.count, microphoneSamples.count)
 
         if force {
             return availableSampleCount > 0
@@ -185,11 +230,11 @@ actor MixedAudioStreamMixer {
     }
 
     private func nextChunkSampleCount(force: Bool) -> Int {
-        let availableSampleCount = max(systemSamples.count, microphoneEnabled ? microphoneSamples.count : 0)
+        let availableSampleCount = max(systemSamples.count, microphoneSamples.count)
         return force ? min(Self.chunkSampleCount, availableSampleCount) : Self.chunkSampleCount
     }
 
-    private func mixChunk(sampleCount: Int) -> Data {
+    private func makeChunk(sampleCount: Int) -> Output {
         let systemChunk = Array(systemSamples.prefix(sampleCount))
         let microphoneChunk = Array(microphoneSamples.prefix(sampleCount))
 
@@ -198,31 +243,24 @@ actor MixedAudioStreamMixer {
 
         var mixedSamples = [Int16]()
         mixedSamples.reserveCapacity(sampleCount)
+        var channelSamples = [Int16]()
+        channelSamples.reserveCapacity(sampleCount * Self.transcriptionChannelCount)
 
         for index in 0 ..< sampleCount {
             let systemSample = index < systemChunk.count ? Double(systemChunk[index]) * Self.systemGain : 0
-            let microphoneSample = microphoneEnabled && index < microphoneChunk.count
+            let microphoneSample = index < microphoneChunk.count
                 ? Double(microphoneChunk[index]) * Self.microphoneGain
                 : 0
 
-            let mixedValue = max(
-                Int(Int16.min),
-                min(Int(Int16.max), Int(systemSample + microphoneSample))
-            )
-
-            mixedSamples.append(Int16(mixedValue))
+            channelSamples.append(Int16(clamping: Int(systemSample)).littleEndian)
+            channelSamples.append(Int16(clamping: Int(microphoneSample)).littleEndian)
+            mixedSamples.append(Int16(clamping: Int(systemSample + microphoneSample)).littleEndian)
         }
 
-        return mixedSamples.withUnsafeBufferPointer { bufferPointer in
-            guard let baseAddress = bufferPointer.baseAddress else {
-                return Data()
-            }
-
-            return Data(
-                bytes: baseAddress,
-                count: bufferPointer.count * MemoryLayout<Int16>.size
-            )
-        }
+        return Output(
+            transcriptionPCM: channelSamples.withUnsafeBytes { Data($0) },
+            recordingPCM: mixedSamples.withUnsafeBytes { Data($0) }
+        )
     }
 
     private func append(_ audioData: Data, into storage: inout ArraySlice<Int16>) {

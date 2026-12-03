@@ -197,6 +197,7 @@ final class SpeecharaLocalizationStore: ObservableObject {
 
     private static let translations: [SpeecharaAppLanguage: [String: String]] = [
         .russian: [
+            "Me": "Я",
             "Settings": "Настройки",
             "Settings...": "Настройки...",
             "Check for Updates...": "Проверить обновления...",
@@ -459,6 +460,7 @@ final class SpeecharaLocalizationStore: ObservableObject {
             "Continue later": "Продолжить позже"
         ],
         .german: [
+            "Me": "Ich",
             "Settings": "Einstellungen",
             "Settings...": "Einstellungen...",
             "Check for Updates...": "Nach Updates suchen...",
@@ -649,6 +651,7 @@ final class SpeecharaLocalizationStore: ObservableObject {
             "Install available update": "Verfügbares Update installieren"
         ],
         .spanish: [
+            "Me": "Yo",
             "Settings": "Configuración",
             "Settings...": "Configuración...",
             "Check for Updates...": "Buscar actualizaciones...",
@@ -839,6 +842,7 @@ final class SpeecharaLocalizationStore: ObservableObject {
             "Install available update": "Instalar actualización disponible"
         ],
         .french: [
+            "Me": "Moi",
             "Settings": "Réglages",
             "Settings...": "Réglages...",
             "Check for Updates...": "Rechercher les mises à jour...",

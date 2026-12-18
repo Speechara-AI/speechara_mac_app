@@ -6,7 +6,7 @@ final class SpeakingNotesDraftStore {
     private let fileManager: FileManager
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
-    private let keychainService = "ai.speechara.mac.speaking-notes"
+    private let keychainService = "ai.speechara.mac.voicepreview.speaking-notes"
     private let keychainAccount = "local-draft-key-v1"
 
     init(fileManager: FileManager = .default) {

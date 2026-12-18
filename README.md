@@ -1,3 +1,7 @@
+# Speechara Voice Preview
+
+This worktree is for local development of spoken translation. See [Voice Preview](Docs/VoicePreview.md) for setup, tests and the Premium proposal. The standard installation, packaging and distribution instructions below refer to the production app. This preview uses a different app name, does not check for updates and cannot publish releases through its scripts.
+
 # Speechara
 
 Minimal native macOS SwiftUI MVP for a future live subtitles and translation tool.

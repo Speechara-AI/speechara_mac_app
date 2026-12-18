@@ -101,7 +101,7 @@ struct SpeecharaApp: App {
     }
 
     init() {
-#if !APP_STORE
+#if !APP_STORE && !VOICE_PREVIEW
         SpeecharaUpdateController.shared.activate()
 #endif
         SpeecharaLocalizationStore.shared.installBundleOverrideIfNeeded()
@@ -112,7 +112,7 @@ struct SpeecharaApp: App {
     }
 
     var body: some Scene {
-        Window("Speechara", id: "speechara-main") {
+        Window("Speechara Voice Preview", id: "speechara-main") {
             ZStack {
                 SpeecharaRootView()
                 SpeecharaBackgroundCoordinatorView()
@@ -1201,7 +1201,7 @@ private struct SpeecharaMenuBarMenu: View {
             openSettingsWindow()
         }
 
-#if !APP_STORE
+#if !APP_STORE && !VOICE_PREVIEW
         Button(SL("Check for Updates...")) {
             SpeecharaUpdateController.shared.checkForUpdates()
         }
@@ -1286,7 +1286,7 @@ private struct SpeecharaFileCommands: Commands {
     @AppStorage("speechara.uiLanguage") private var selectedLanguageRawValue = SpeecharaLocalizationStore.shared.language.rawValue
 
     var body: some Commands {
-#if !APP_STORE
+#if !APP_STORE && !VOICE_PREVIEW
         CommandGroup(after: .appInfo) {
             Button(SL("Check for Updates...")) {
                 SpeecharaUpdateController.shared.checkForUpdates()

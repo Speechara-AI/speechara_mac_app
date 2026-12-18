@@ -102,13 +102,14 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         }
     }
 
-    func startCapture(recordAudio: Bool) async throws {
+    /// Returns whether this tap excludes audio rendered by our process.
+    func startCapture(recordAudio: Bool) async throws -> Bool {
         try await Task.detached(priority: .userInitiated) { [self] in
             try startCaptureSynchronously(recordAudio: recordAudio)
         }.value
     }
 
-    private func startCaptureSynchronously(recordAudio: Bool) throws {
+    private func startCaptureSynchronously(recordAudio: Bool) throws -> Bool {
         _ = recordAudio
 
         guard tapID == kAudioObjectUnknown, aggregateDeviceID == kAudioObjectUnknown else {
@@ -190,6 +191,7 @@ final class SystemAudioCaptureService: @unchecked Sendable {
             guard status == noErr else {
                 throw SystemAudioCaptureError.failedToStartDevice(status)
             }
+            return !processObjectIDs.isEmpty
         } catch {
             try? stopCaptureIfNeeded()
             throw error
@@ -398,7 +400,7 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         return max(0, min(1, (decibels + 60) / 60))
     }
 
-    private static func currentProcessObjectID() throws -> AudioObjectID {
+    static func currentProcessObjectID() throws -> AudioObjectID {
         var processID = pid_t(ProcessInfo.processInfo.processIdentifier)
         var processObjectID = AudioObjectID(kAudioObjectUnknown)
         var propertyAddress = AudioObjectPropertyAddress(

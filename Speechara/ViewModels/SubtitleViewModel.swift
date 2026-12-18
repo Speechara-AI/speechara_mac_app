@@ -132,9 +132,53 @@ final class SubtitleViewModel: ObservableObject {
         }
     }
     @Published var isAudioRecordingEnabled = false
-    @Published var isTranslationEnabled = true
+    @Published var isTranslationEnabled = true {
+        didSet {
+            if !isTranslationEnabled { isVoiceEnabled = false }
+        }
+    }
+    @Published private(set) var voiceMessage: String?
+    @Published var isVoiceEnabled = false {
+        didSet {
+            voiceMessage = nil
+            if !isVoiceEnabled {
+                voice?.stop()
+                voice = nil
+            } else if isSystemAudioListening {
+                prepareVoice()
+                voice?.start(excludesOwnAudio: excludesOwnAudio)
+            }
+        }
+    }
+    private var excludesOwnAudio = false
+    private var voice: SpokenTranslation?
+
+    private func prepareVoice() {
+        guard isVoiceEnabled, isTranslationEnabled else { return }
+        let voice = SpokenTranslation(output: MacTranslationAudio())
+        self.voice = voice
+        voice.onFailure = { [weak self] error in
+            self?.isVoiceEnabled = false
+            self?.voiceMessage = error == .missingVoice
+                ? SL("Install a macOS voice for this language and turn speech back on. Subtitles are still available.")
+                : SL("Speech stopped. Check your audio output and restart listening. Subtitles are still available.")
+        }
+        voice.onSkip = { [weak self] in
+            self?.voiceMessage = SL("Speech skipped delayed lines to catch up. The full translation is on screen.")
+        }
+        voice.prepare(language: selectedTranslationLanguage.languageCode)
+    }
+
+    private func stopVoice() {
+        excludesOwnAudio = false
+        voice?.stop()
+        voice = nil
+        voiceMessage = nil
+    }
+
     @Published var selectedTranslationLanguage: TranslationLanguageOption = .russian {
         didSet {
+            if oldValue != selectedTranslationLanguage, isSystemAudioListening { isVoiceEnabled = false }
             defaults.set(selectedTranslationLanguage.rawValue, forKey: Self.translationLanguageDefaultsKey)
         }
     }
@@ -626,7 +670,14 @@ final class SubtitleViewModel: ObservableObject {
 
     private func startSystemAudioListening(includeMicrophone: Bool) async throws {
         try await ensureStreamingSessionStarted()
-        try await systemAudioCaptureService.startCapture(recordAudio: false)
+        prepareVoice()
+        do {
+            excludesOwnAudio = try await systemAudioCaptureService.startCapture(recordAudio: false)
+        } catch {
+            stopVoice()
+            throw error
+        }
+        voice?.start(excludesOwnAudio: excludesOwnAudio)
         isSystemAudioListening = true
         await mixedAudioStreamMixer.setSystemEnabled(true)
         status = .listening
@@ -1889,6 +1940,7 @@ final class SubtitleViewModel: ObservableObject {
 
         sessionTurns[lastIndex].text = trimmedText
         sessionTurns[lastIndex].isClosed = true
+        voice?.closed(sessionTurns[lastIndex].id, source: source)
         promotePendingTranslationDraftIfAvailable(turnID: sessionTurns[lastIndex].id, turnIndex: lastIndex)
 
         if isTranslationAvailable {
@@ -1991,6 +2043,7 @@ final class SubtitleViewModel: ObservableObject {
             await liveTranslationService.resetSession()
             await finalTranslationService.resetSession()
             isTranslationAvailable = false
+            isVoiceEnabled = false
             translationMessage = SLF("%@ translation is unavailable: %@", selectedTranslationLanguage.displayName, error.localizedDescription)
             liveTranslationPreview = ""
             SpeecharaDiagnostics.translation.error(
@@ -2180,6 +2233,7 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func stopSystemAudioListening(markStopped: Bool) async {
+        stopVoice()
         var stopError: Error?
 
         if isSystemAudioListening {
@@ -2209,6 +2263,7 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func stopStreamingSession(markStopped: Bool, persistHistoryAsActive: Bool = true) async {
+        stopVoice()
         SpeecharaDiagnostics.session.notice("stopStreamingSession begin markStopped=\(markStopped) persistHistoryAsActive=\(persistHistoryAsActive) prepared=\(self.isStreamingSessionPrepared) system=\(self.isSystemAudioListening) mic=\(self.isMicrophoneListening)")
         var stopError: Error?
         meetingHistoryEndedAt = meetingHistoryEndedAt ?? Date()
@@ -2307,6 +2362,7 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func cleanupFailedStreamingStartup() async {
+        stopVoice()
         translationPreparationTask?.cancel()
         translationPreparationTask = nil
         streamingSessionGeneration = UUID()
@@ -2378,6 +2434,7 @@ final class SubtitleViewModel: ObservableObject {
             }
             isTranslationAvailable = false
             liveTranslationPreview = ""
+            isVoiceEnabled = false
             translationMessage = SLF("%@ translation was paused: %@", selectedTranslationLanguage.displayName, message)
             rebuildPublishedState()
 
@@ -2413,6 +2470,7 @@ final class SubtitleViewModel: ObservableObject {
         }
 
         sessionTurns[index].translationText = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        voice?.translated(turnID, text: sessionTurns[index].translationText)
         rebuildPublishedState()
         scheduleDraftAutosave()
 

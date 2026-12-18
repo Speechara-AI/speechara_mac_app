@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
+echo "Speechara Voice Preview is local only. Use the production worktree for distribution." >&2
+exit 1
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 

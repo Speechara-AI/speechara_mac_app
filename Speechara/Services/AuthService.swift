@@ -758,7 +758,7 @@ final class AuthService {
 
     private init(
         session: URLSession = .shared,
-        keychainStore: KeychainStore = KeychainStore(service: "com.alexdem.speechara.auth")
+        keychainStore: KeychainStore = KeychainStore(service: "com.alexdem.speechara.voicepreview.auth")
     ) {
         self.session = session
         self.keychainStore = keychainStore
@@ -831,13 +831,9 @@ final class AuthService {
             codeChallenge: transaction.codeChallenge
         )
 
-        let didOpenBrowser = await MainActor.run {
-            NSWorkspace.shared.open(authorizationURL)
-        }
-
-        guard didOpenBrowser else {
-            throw AuthServiceError.browserOpenFailed
-        }
+        // The preview must not register the shipping app's global URL scheme.
+        let browser = try await callbackWaiter.openBrowser(authorizationURL)
+        defer { Task { @MainActor in browser.cancel() } }
 
         let callbackURL = try await callbackWaiter.waitForCallback(
             timeout: 300,
@@ -2141,7 +2137,33 @@ private final class KeychainStore {
     }
 }
 
-private final class DesktopOAuthCallbackWaiter: @unchecked Sendable {
+extension DesktopOAuthCallbackWaiter: ASWebAuthenticationPresentationContextProviding {
+    @MainActor
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first ?? NSWindow()
+    }
+
+    @MainActor
+    func openBrowser(_ url: URL) throws -> ASWebAuthenticationSession {
+        let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: "speechara") { [weak self] url, error in
+            self?.browserFinished(url, error: error)
+        }
+        browser.presentationContextProvider = self
+        guard browser.start() else { throw AuthServiceError.browserOpenFailed }
+        return browser
+    }
+}
+
+private final class DesktopOAuthCallbackWaiter: NSObject, @unchecked Sendable {
+    func browserFinished(_ url: URL?, error: Error?) {
+        guard let url, url.scheme?.lowercased() == "speechara",
+              url.host?.lowercased() == "auth", url.path == "/callback" else {
+            queue.async { self.finishCallbackLocked(with: .failure(error ?? AuthServiceError.invalidCallback)) }
+            return
+        }
+        receive(url)
+    }
+
     private let queue = DispatchQueue(label: "com.alexdem.speechara.auth.deeplink")
     private var callbackContinuation: CheckedContinuation<URL, Error>?
     private var bufferedCallbackURL: URL?
@@ -2162,6 +2184,7 @@ private final class DesktopOAuthCallbackWaiter: @unchecked Sendable {
 
                 group.addTask {
                     try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                    self.queue.async { self.finishCallbackLocked(with: .failure(timeoutError)) }
                     throw timeoutError
                 }
 
@@ -2435,7 +2458,7 @@ private final class LoopbackOAuthRedirectServer {
                 title: "Sign-in complete",
                 message: "You can return to Speechara. This browser tab can be closed.",
                 kind: .success,
-                deepLinkURL: "speechara://auth/microsoft/complete"
+                deepLinkURL: nil
             )
         )
         finishCallback(with: .success(requestURL))

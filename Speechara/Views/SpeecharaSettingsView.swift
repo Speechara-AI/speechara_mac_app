@@ -33,7 +33,7 @@ struct SpeecharaSettingsView: View {
                             miniWindowToggle
                         }
 
-#if !APP_STORE
+#if !APP_STORE && !VOICE_PREVIEW
                         SpeecharaSettingsPanel(title: "Updates") {
                             updateControl
                         }
@@ -177,7 +177,7 @@ struct SpeecharaSettingsView: View {
     }
 
     private var updateControl: some View {
-#if APP_STORE
+#if APP_STORE || VOICE_PREVIEW
         EmptyView()
 #else
         Button {

@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Speechara</string>
+	<string>Speechara Voice Preview</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -18,17 +18,6 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>ai.speechara.mac.auth</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>speechara</string>
-			</array>
-		</dict>
-	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSApplicationCategoryType</key>
@@ -45,11 +34,5 @@
 	<string>$(SPEECHARA_AUTH_BASE_URL)</string>
 	<key>SpeecharaMicrosoftClientID</key>
 	<string>18502933-8dc8-4eb9-a305-616f62a04dee</string>
-	<key>SUEnableInstallerLauncherService</key>
-	<true/>
-	<key>SUFeedURL</key>
-	<string>https://updates.speechara.ai/appcast.xml</string>
-	<key>SUPublicEDKey</key>
-	<string>+er2tmbbGKAStULAg+A/243msSxKOj1iYOA35HecFho=</string>
 </dict>
 </plist>

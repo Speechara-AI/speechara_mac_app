@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A10000000000000000000001"
-               BuildableName = "Speechara.app"
+               BuildableName = "SpeecharaVoice.app"
                BlueprintName = "Speechara"
                ReferencedContainer = "container:Speechara.xcodeproj">
             </BuildableReference>
@@ -46,7 +46,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A10000000000000000000001"
-            BuildableName = "Speechara.app"
+            BuildableName = "SpeecharaVoice.app"
             BlueprintName = "Speechara"
             ReferencedContainer = "container:Speechara.xcodeproj">
          </BuildableReference>
@@ -75,7 +75,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A10000000000000000000001"
-            BuildableName = "Speechara.app"
+            BuildableName = "SpeecharaVoice.app"
             BlueprintName = "Speechara"
             ReferencedContainer = "container:Speechara.xcodeproj">
          </BuildableReference>

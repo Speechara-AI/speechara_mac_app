@@ -42,6 +42,10 @@ struct ContentView: View {
                     InlineStatusMessage(text: translationMessage, tint: .orange)
                 }
 
+                if let voiceMessage = viewModel.voiceMessage {
+                    InlineStatusMessage(text: voiceMessage, tint: .orange)
+                }
+
                 if shouldShowMicrophoneOffWarning {
                     MicrophoneOffWarningBanner {
                         isMicrophoneOffWarningDismissed = true
@@ -777,6 +781,7 @@ struct ContentView: View {
                     onIncrease: viewModel.increaseTranslationFontSize
                 )
 
+                spokenTranslationButton
                 translationCopyButton
                 translationAIActionBlock
             }
@@ -791,6 +796,7 @@ struct ContentView: View {
                 )
 
                 Spacer(minLength: 4)
+                spokenTranslationButton
                 translationCopyButton
                 translationAIActionBlock(isCompact: true)
                 translationViewMenu
@@ -831,6 +837,16 @@ struct ContentView: View {
             isEnabled: !viewModel.subtitlesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             action: viewModel.copyTranscriptToPasteboard
         )
+    }
+
+    private var spokenTranslationButton: some View {
+        Toggle(isOn: $viewModel.isVoiceEnabled) {
+            Label(SL("Speak translation"), systemImage: viewModel.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash")
+                .labelStyle(.iconOnly)
+        }
+        .toggleStyle(.button)
+        .disabled(!viewModel.isTranslationEnabled || viewModel.isBusy)
+        .help(SL("Speak translated system audio using the Mac voice. Use headphones."))
     }
 
     private var translationCopyButton: some View {
@@ -2651,6 +2667,18 @@ private struct ListeningSetupSheet: View {
                                     .disabled(!viewModel.isTranslationEnabled)
                                     .opacity(viewModel.isTranslationEnabled ? 1 : 0.45)
                                 }
+                            }
+
+                            ListeningSetupCard(
+                                iconName: "headphones",
+                                accentColor: .accentColor,
+                                title: "Speak translation",
+                                subtitle: "Your Mac reads translated system audio at no extra cost. Select headphones as your Mac output."
+                            ) {
+                                Toggle(SL("Speak translation"), isOn: $viewModel.isVoiceEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .disabled(!viewModel.isTranslationEnabled)
                             }
                         }
                     }

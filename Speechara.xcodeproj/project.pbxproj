@@ -20,6 +20,7 @@
 		B10000000000000000000009 /* DeepSeekTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000C /* DeepSeekTranslationService.swift */; };
 		B10000000000000000000010 /* MicrophoneCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000D /* MicrophoneCaptureService.swift */; };
 		B10000000000000000000011 /* MixedAudioStreamMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000E /* MixedAudioStreamMixer.swift */; };
+		B90000000000000000000011 /* SpokenTranslation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9000000000000000000000E /* SpokenTranslation.swift */; };
 		B10000000000000000000012 /* LocalAudioRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000F /* LocalAudioRecordingService.swift */; };
 		B10000000000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000011 /* Assets.xcassets */; };
 		B10000000000000000000014 /* DeepSeekSummaryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000012 /* DeepSeekSummaryService.swift */; };
@@ -52,7 +53,7 @@
 		F10000000000000000000001 /* SpeecharaApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeecharaApp.swift; sourceTree = "<group>"; };
 		F10000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		F10000000000000000000003 /* SubtitleViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleViewModel.swift; sourceTree = "<group>"; };
-		F10000000000000000000004 /* Speechara.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Speechara.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000000000000000000004 /* SpeecharaVoice.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SpeecharaVoice.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000000000000000000005 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		F10000000000000000000006 /* SystemAudioCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemAudioCaptureService.swift; sourceTree = "<group>"; };
 		F10000000000000000000007 /* M4AAudioFileWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = M4AAudioFileWriter.swift; sourceTree = "<group>"; };
@@ -63,6 +64,7 @@
 		F1000000000000000000000C /* DeepSeekTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekTranslationService.swift; sourceTree = "<group>"; };
 		F1000000000000000000000D /* MicrophoneCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCaptureService.swift; sourceTree = "<group>"; };
 		F1000000000000000000000E /* MixedAudioStreamMixer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MixedAudioStreamMixer.swift; sourceTree = "<group>"; };
+		F9000000000000000000000E /* SpokenTranslation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenTranslation.swift; sourceTree = "<group>"; };
 		F1000000000000000000000F /* LocalAudioRecordingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAudioRecordingService.swift; sourceTree = "<group>"; };
 		F10000000000000000000010 /* Speechara.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Speechara.entitlements; sourceTree = "<group>"; };
 		F10000000000000000000011 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -154,7 +156,7 @@
 		G10000000000000000000005 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				F10000000000000000000004 /* Speechara.app */,
+				F10000000000000000000004 /* SpeecharaVoice.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -168,6 +170,7 @@
 				F1000000000000000000000C /* DeepSeekTranslationService.swift */,
 				F1000000000000000000000D /* MicrophoneCaptureService.swift */,
 				F1000000000000000000000E /* MixedAudioStreamMixer.swift */,
+				F9000000000000000000000E /* SpokenTranslation.swift */,
 				F1000000000000000000000F /* LocalAudioRecordingService.swift */,
 				F10000000000000000000013 /* DeepSeekAnswerAssistService.swift */,
 				F10000000000000000000012 /* DeepSeekSummaryService.swift */,
@@ -219,7 +222,7 @@
 						E10000000000000000000002 /* Sparkle */,
 					);
 				productName = Speechara;
-			productReference = F10000000000000000000004 /* Speechara.app */;
+			productReference = F10000000000000000000004 /* SpeecharaVoice.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -309,6 +312,7 @@
 				B10000000000000000000009 /* DeepSeekTranslationService.swift in Sources */,
 				B10000000000000000000010 /* MicrophoneCaptureService.swift in Sources */,
 				B10000000000000000000011 /* MixedAudioStreamMixer.swift in Sources */,
+				B90000000000000000000011 /* SpokenTranslation.swift in Sources */,
 				B10000000000000000000012 /* LocalAudioRecordingService.swift in Sources */,
 				B10000000000000000000014 /* DeepSeekSummaryService.swift in Sources */,
 				B10000000000000000000015 /* DeepSeekAnswerAssistService.swift in Sources */,
@@ -447,8 +451,9 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 2.0.8;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac;
-				PRODUCT_NAME = Speechara;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac.voicepreview;
+				PRODUCT_NAME = SpeecharaVoice;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VOICE_PREVIEW";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -482,8 +487,9 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MARKETING_VERSION = 2.0.8;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac;
-				PRODUCT_NAME = Speechara;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac.voicepreview;
+				PRODUCT_NAME = SpeecharaVoice;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) VOICE_PREVIEW";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 					SDKROOT = macosx;
 					SUPPORTED_PLATFORMS = macosx;

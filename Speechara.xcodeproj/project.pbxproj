@@ -31,6 +31,7 @@
 		B10000000000000000000019 /* AppPermissionsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000017 /* AppPermissionsController.swift */; };
 		B10000000000000000000020 /* DeepSeekMeetingProtocolService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000018 /* DeepSeekMeetingProtocolService.swift */; };
 		B10000000000000000000021 /* AuthenticationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000019 /* AuthenticationView.swift */; };
+		B90000000000000000000021 /* SixDigitCodeInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = F90000000000000000000019 /* SixDigitCodeInput.swift */; };
 		B10000000000000000000022 /* AuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001A /* AuthService.swift */; };
 		B10000000000000000000023 /* MeetingSessionHistoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001B /* MeetingSessionHistoryService.swift */; };
 		B10000000000000000000024 /* SpeecharaWorkspaceShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001C /* SpeecharaWorkspaceShellView.swift */; };
@@ -76,6 +77,7 @@
 		F10000000000000000000017 /* AppPermissionsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPermissionsController.swift; sourceTree = "<group>"; };
 		F10000000000000000000018 /* DeepSeekMeetingProtocolService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekMeetingProtocolService.swift; sourceTree = "<group>"; };
 		F10000000000000000000019 /* AuthenticationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticationView.swift; sourceTree = "<group>"; };
+		F90000000000000000000019 /* SixDigitCodeInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SixDigitCodeInput.swift; sourceTree = "<group>"; };
 		F1000000000000000000001A /* AuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthService.swift; sourceTree = "<group>"; };
 		F1000000000000000000001B /* MeetingSessionHistoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingSessionHistoryService.swift; sourceTree = "<group>"; };
 		F1000000000000000000001C /* SpeecharaWorkspaceShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeecharaWorkspaceShellView.swift; sourceTree = "<group>"; };
@@ -134,6 +136,7 @@
 			children = (
 				F10000000000000000000002 /* ContentView.swift */,
 				F10000000000000000000019 /* AuthenticationView.swift */,
+				F90000000000000000000019 /* SixDigitCodeInput.swift */,
 				F10000000000000000000014 /* SpeecharaSettingsView.swift */,
 				F10000000000000000000016 /* PermissionsOnboardingView.swift */,
 				F1000000000000000000001C /* SpeecharaWorkspaceShellView.swift */,
@@ -322,6 +325,7 @@
 				B10000000000000000000019 /* AppPermissionsController.swift in Sources */,
 				B10000000000000000000020 /* DeepSeekMeetingProtocolService.swift in Sources */,
 				B10000000000000000000021 /* AuthenticationView.swift in Sources */,
+				B90000000000000000000021 /* SixDigitCodeInput.swift in Sources */,
 				B10000000000000000000022 /* AuthService.swift in Sources */,
 				B10000000000000000000023 /* MeetingSessionHistoryService.swift in Sources */,
                 B10000000000000000000031 /* SessionDraft.swift in Sources */,

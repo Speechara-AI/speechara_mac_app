@@ -54,7 +54,7 @@ struct AuthenticationView: View {
                     header
 
                     VStack(alignment: .leading, spacing: 18) {
-                        if authStore.pendingMfaChallenge == nil {
+                        if !isCodeStep && authStore.pendingMfaChallenge == nil {
                             socialButtons
                             dividerRow
                         }
@@ -99,11 +99,13 @@ struct AuthenticationView: View {
             Text(SL("Sign In"))
                 .font(.system(size: 44, weight: .semibold, design: .serif))
 
-            Text(SL("Use Google, Microsoft, Apple, or a Speechara email/password account."))
-                .font(.system(size: 16, weight: .medium, design: .rounded))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 560)
+            if !isCodeStep {
+                Text(SL("Use Google, Microsoft, Apple, or a Speechara email/password account."))
+                    .font(.system(size: 16, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 560)
+            }
         }
     }
 
@@ -245,11 +247,11 @@ struct AuthenticationView: View {
                 text: SLF("We sent a code to %@.", challenge.maskedEmail)
             )
 
-            AuthField(title: "Verification code") {
-                TextField("123456", text: $emailCode)
-                    .textFieldStyle(.roundedBorder)
-                    .authInputStyle(design: .monospaced)
+            SixDigitCodeInput(code: $emailCode, label: SL("Verification code")) {
+                verifyRegistrationCode(challenge)
             }
+            .disabled(authStore.isAuthenticating)
+            .onChange(of: emailCode) { _ in clearMessages() }
 
             HStack(spacing: 10) {
                 Button {
@@ -258,7 +260,7 @@ struct AuthenticationView: View {
                     AuthButtonLabel(title: "Verify code", systemImage: "checkmark")
                 }
                 .buttonStyle(.plain)
-                .disabled(authStore.isAuthenticating)
+                .disabled(authStore.isAuthenticating || emailCode.count != SixDigitCodeInput.length)
 
                 Button(SL("Resend")) {
                     resendRegistrationCode(challenge)
@@ -319,11 +321,11 @@ struct AuthenticationView: View {
                 }
             }
 
-            AuthField(title: "Authenticator code") {
-                TextField("123456", text: $mfaCode)
-                    .textFieldStyle(.roundedBorder)
-                    .authInputStyle(design: .monospaced)
+            SixDigitCodeInput(code: $mfaCode, label: SL("Authenticator code")) {
+                completeRegistration(verification: verification, setup: setup)
             }
+            .disabled(authStore.isAuthenticating)
+            .onChange(of: mfaCode) { _ in clearMessages() }
 
             Button {
                 completeRegistration(verification: verification, setup: setup)
@@ -331,22 +333,22 @@ struct AuthenticationView: View {
                 AuthButtonLabel(title: "Finish registration", systemImage: "checkmark.shield")
             }
             .buttonStyle(.plain)
-            .disabled(authStore.isAuthenticating)
+            .disabled(authStore.isAuthenticating || mfaCode.count != SixDigitCodeInput.length)
         }
     }
 
     private func loginMfaForm(_ challenge: MfaChallenge) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            AuthMessageStrip(
-                tint: Color(red: 0.17, green: 0.43, blue: 0.88),
-                text: SLF("Enter the authenticator code for %@.", challenge.maskedEmail)
-            )
+            Text(SLF("Enter the authenticator code for %@.", challenge.maskedEmail))
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            AuthField(title: "Authenticator code") {
-                TextField("123456", text: $mfaCode)
-                    .textFieldStyle(.roundedBorder)
-                    .authInputStyle(design: .monospaced)
+            SixDigitCodeInput(code: $mfaCode, label: SL("Authenticator code")) {
+                verifyLoginMfa(challenge)
             }
+            .disabled(authStore.isAuthenticating)
+            .onChange(of: mfaCode) { _ in clearMessages() }
 
             HStack(spacing: 10) {
                 Button {
@@ -355,7 +357,7 @@ struct AuthenticationView: View {
                     AuthButtonLabel(title: "Verify and sign in", systemImage: "checkmark.shield")
                 }
                 .buttonStyle(.plain)
-                .disabled(authStore.isAuthenticating)
+                .disabled(authStore.isAuthenticating || mfaCode.count != SixDigitCodeInput.length)
 
                 Button(SL("Back")) {
                     authStore.clearPendingMfa()
@@ -409,8 +411,18 @@ struct AuthenticationView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    private var isCodeStep: Bool {
+        switch emailFlow {
+        case .loginMfa, .verifyRegistration, .registrationTotp: return true
+        default: return false
+        }
+    }
+
     private var showsEmailModeSwitch: Bool {
-        emailFlow == .signIn || emailFlow == .register
+        switch emailFlow {
+        case .signIn, .register, .verifyRegistration, .registrationTotp: return true
+        default: return false
+        }
     }
 
     private func providerButton(title: String, mark: AnyView, action: @escaping () -> Void) -> some View {
@@ -513,6 +525,7 @@ struct AuthenticationView: View {
                 challengeId: challenge.challengeId,
                 email: challenge.email
             ) {
+                emailCode = ""
                 emailFlow = .verifyRegistration(refreshedChallenge)
             }
         }
@@ -843,27 +856,13 @@ private struct AuthButtonLabel: View {
 
 private struct GoogleMark: View {
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.white)
-                .frame(width: 28, height: 28)
-                .shadow(color: Color.black.opacity(0.06), radius: 4, x: 0, y: 2)
-
-            Text("G")
-                .font(.system(size: 17, weight: .black, design: .rounded))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.26, green: 0.52, blue: 0.96),
-                            Color(red: 0.17, green: 0.70, blue: 0.38),
-                            Color(red: 0.96, green: 0.76, blue: 0.18),
-                            Color(red: 0.88, green: 0.28, blue: 0.22),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-        }
+        Image("GoogleMark")
+            .renderingMode(.original)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 26, height: 26)
+            .frame(width: 28, height: 28)
+            .accessibilityHidden(true)
     }
 }
 

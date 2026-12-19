@@ -17,6 +17,8 @@
 		B10000000000000000000006 /* AudioSampleBufferConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* AudioSampleBufferConverter.swift */; };
 		B10000000000000000000007 /* AudioChunkEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000A /* AudioChunkEncoder.swift */; };
 		B10000000000000000000008 /* DeepgramLiveTranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000B /* DeepgramLiveTranscriptionService.swift */; };
+		B200000000000000000000A2 /* DeepgramSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000A2 /* DeepgramSocket.swift */; };
+		B200000000000000000000A1 /* LiveTranscriptionSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000A1 /* LiveTranscriptionSession.swift */; };
 		B10000000000000000000009 /* DeepSeekTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000C /* DeepSeekTranslationService.swift */; };
 		B10000000000000000000010 /* MicrophoneCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000D /* MicrophoneCaptureService.swift */; };
 		B10000000000000000000011 /* MixedAudioStreamMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000E /* MixedAudioStreamMixer.swift */; };
@@ -60,6 +62,8 @@
 		F10000000000000000000009 /* AudioSampleBufferConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSampleBufferConverter.swift; sourceTree = "<group>"; };
 		F1000000000000000000000A /* AudioChunkEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioChunkEncoder.swift; sourceTree = "<group>"; };
 		F1000000000000000000000B /* DeepgramLiveTranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepgramLiveTranscriptionService.swift; sourceTree = "<group>"; };
+		F200000000000000000000A2 /* DeepgramSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepgramSocket.swift; sourceTree = "<group>"; };
+		F200000000000000000000A1 /* LiveTranscriptionSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTranscriptionSession.swift; sourceTree = "<group>"; };
 		F1000000000000000000000C /* DeepSeekTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekTranslationService.swift; sourceTree = "<group>"; };
 		F1000000000000000000000D /* MicrophoneCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCaptureService.swift; sourceTree = "<group>"; };
 		F1000000000000000000000E /* MixedAudioStreamMixer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MixedAudioStreamMixer.swift; sourceTree = "<group>"; };
@@ -165,6 +169,8 @@
 				F10000000000000000000009 /* AudioSampleBufferConverter.swift */,
 				F1000000000000000000000A /* AudioChunkEncoder.swift */,
 				F1000000000000000000000B /* DeepgramLiveTranscriptionService.swift */,
+				F200000000000000000000A2 /* DeepgramSocket.swift */,
+				F200000000000000000000A1 /* LiveTranscriptionSession.swift */,
 				F1000000000000000000000C /* DeepSeekTranslationService.swift */,
 				F1000000000000000000000D /* MicrophoneCaptureService.swift */,
 				F1000000000000000000000E /* MixedAudioStreamMixer.swift */,
@@ -306,6 +312,8 @@
 				B10000000000000000000006 /* AudioSampleBufferConverter.swift in Sources */,
 				B10000000000000000000007 /* AudioChunkEncoder.swift in Sources */,
 				B10000000000000000000008 /* DeepgramLiveTranscriptionService.swift in Sources */,
+				B200000000000000000000A2 /* DeepgramSocket.swift in Sources */,
+				B200000000000000000000A1 /* LiveTranscriptionSession.swift in Sources */,
 				B10000000000000000000009 /* DeepSeekTranslationService.swift in Sources */,
 				B10000000000000000000010 /* MicrophoneCaptureService.swift in Sources */,
 				B10000000000000000000011 /* MixedAudioStreamMixer.swift in Sources */,
@@ -430,7 +438,7 @@
 				CODE_SIGN_ENTITLEMENTS = Speechara/Speechara.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = P7FFVJWCKW;
@@ -446,7 +454,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
-				MARKETING_VERSION = 2.0.8;
+				MARKETING_VERSION = 2.0.9;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac;
 				PRODUCT_NAME = Speechara;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -465,7 +473,7 @@
 				CODE_SIGN_ENTITLEMENTS = Speechara/Speechara.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 32;
+				CURRENT_PROJECT_VERSION = 33;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P7FFVJWCKW;
@@ -481,7 +489,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
-				MARKETING_VERSION = 2.0.8;
+				MARKETING_VERSION = 2.0.9;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac;
 				PRODUCT_NAME = Speechara;
 				PROVISIONING_PROFILE_SPECIFIER = "";

@@ -1,5 +1,16 @@
 # Speechara macOS Version History
 
+## 2.0.9 - 2026-12-18
+
+### Changed
+- Speechara now skips long silences independently for your microphone and system audio. Local recordings still include pauses.
+- Meetings stop after three minutes without recognized speech or after 150 minutes. Speech from either source keeps the meeting active within that time limit.
+
+### Fixed
+- Preserve quiet beginnings of phrases and keep overlapping speakers separate in transcripts and translations.
+- Reconnect the affected audio source once without resending audio already accepted by the connection.
+- Stop counting listening time when the meeting ends, before final results arrive or you choose where to save the recording.
+
 ## 2.0.8 - 2026-12-03
 
 ### Fixed

@@ -45,6 +45,7 @@ struct AudioSourcesTests {
         check(chunks[1], system: 950, microphone: 0)
         check(chunks[2], system: 0, microphone: -2_700)
         print("Stereo attribution and mono recording passed for overlap, microphone off, and microphone only.")
+        await LiveStreamTests.run()
     }
 
     private static func samples(_ value: Int16) -> Data {

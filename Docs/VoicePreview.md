@@ -1,8 +1,10 @@
 # Speechara Voice Preview for macOS
 
-This branch builds `SpeecharaVoice.app` with bundle ID `ai.speechara.mac.voicepreview`. It has its own settings, sandbox and Keychain service names. Sparkle startup and update UI are disabled. The bundle has no public appcast URL or global `speechara://` handler. Google uses a session-scoped callback. Do not ship this branch. Keep standard releases on the production branch. Both distribution scripts stop before performing any work.
+The preview includes the archived macOS 2.0.9 (33) patch based on `7364c5d`. This branch builds `SpeecharaVoice.app` with bundle ID `ai.speechara.mac.voicepreview`. It has its own settings, sandbox and Keychain service names. Sparkle startup and update UI are disabled. The bundle has no public appcast URL or global `speechara://` handler. Google uses a session-scoped callback. Do not ship this branch. Keep standard releases on the production branch. Both distribution scripts stop before performing any work.
 
 This isolation covers the application and distribution. The normal Speechara backend, account limits and meeting history still apply when signed in. Use the existing `SPEECHARA_AUTH_BASE_URL` override and a test account for staging. A separate login and system audio permission may be required.
+
+The System theme follows macOS. Selecting Light or Dark overrides that choice for the preview only. During listening, the floating window appears when the main window is minimized, hidden or fully covered. Showing any part of the main window dismisses the floating window. Hide completely keeps both windows hidden until the user restores Speechara.
 
 ## Try the local voice
 
@@ -31,4 +33,6 @@ These are provider estimates checked on 2026-12-18, excluding infrastructure and
 - `Scripts/test_voice.sh` exercises the playback queue with a fake output and controlled time.
 - `Scripts/test_voice.sh Playback` checks Core Audio process resolution and real English and Russian speech with a muted test mixer. It needs the voices and a working output device. It does not capture a meeting.
 - `Scripts/test_auth_security.sh` and `Scripts/test_history_persistence.sh` check mocked login and history.
-- `xcrun swiftc -parse-as-library Speechara/Services/MixedAudioStreamMixer.swift Tests/AudioSources/AudioSourcesTests.swift -o build/audio-tests && build/audio-tests` verifies source separation.
+- `Scripts/test_auth_code.sh` tests the six code cells in AppKit.
+- `Scripts/test_audio_sources.sh` and `Scripts/test_live_meeting.sh` check audio, deadline handling, translation and usage with synthetic data.
+- `Scripts/test_listening_windows.sh` runs in a macOS desktop session. It creates temporary windows, including one titled Speechara Voice Preview, and checks partial coverage, full coverage, minimize, restore, background mode and delayed creation.

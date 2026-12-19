@@ -115,6 +115,7 @@ struct SpeecharaApp: App {
         Window("Speechara Voice Preview", id: "speechara-main") {
             ZStack {
                 SpeecharaRootView()
+                    .background(ListeningWindowAnchor(role: .main))
                 SpeecharaBackgroundCoordinatorView()
                     .frame(width: 0, height: 0)
             }
@@ -211,9 +212,7 @@ private struct SpeecharaBackgroundCoordinatorView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .speecharaInterfaceLanguageWillChange)) { _ in
                 suppressMiniWindowUntil = Date().addingTimeInterval(1.5)
-                SpeecharaMiniWindowCoordinator.closeMiniWindow(
-                    restoringMainWindow: !presentationStore.isBackgroundOnly
-                )
+                SpeecharaMiniWindowCoordinator.closeMiniWindow()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -230,7 +229,10 @@ private struct SpeecharaBackgroundCoordinatorView: View {
             .onReceive(miniWindowVisibilityTimer) { _ in
                 synchronizeMiniWindowVisibility()
             }
-            .onChange(of: viewModel.hasActiveSession) { _ in
+            .onChange(of: viewModel.isListening) { _ in
+                synchronizeMiniWindowVisibility()
+            }
+            .onChange(of: isMiniWindowEnabled) { _ in
                 synchronizeMiniWindowVisibility()
             }
     }
@@ -259,42 +261,13 @@ private struct SpeecharaBackgroundCoordinatorView: View {
     }
 
     private func synchronizeMiniWindowVisibility() {
-        guard !presentationStore.isBackgroundOnly else {
-            SpeecharaMiniWindowCoordinator.closeMiniWindow(restoringMainWindow: false)
-            return
-        }
-
-        guard isMiniWindowEnabled,
-              viewModel.hasActiveSession,
-              Date() >= suppressMiniWindowUntil,
-              SpeecharaMiniWindowCoordinator.shouldPresentMiniWindow() else {
-            SpeecharaMiniWindowCoordinator.closeMiniWindow()
-            return
-        }
-
-        SpeecharaMiniWindowCoordinator.hideMainWindowIfNeeded()
-
-        guard !SpeecharaMiniWindowCoordinator.isMiniWindowVisible else {
-            SpeecharaMiniWindowCoordinator.presentMiniWindowOverOtherApps()
-            return
-        }
-
-        SpeecharaDiagnostics.app.notice(
-            "opening mini window transcriptChars=\(viewModel.subtitlesText.count, privacy: .public) translationChars=\(viewModel.translatedText.count, privacy: .public) transcriptEntries=\(viewModel.transcriptEntries.count, privacy: .public) translationEntries=\(viewModel.translationEntries.count, privacy: .public)"
-        )
-        openWindow(id: "speechara-listening-mini")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            guard isMiniWindowEnabled,
-                  viewModel.hasActiveSession,
-                  !presentationStore.isBackgroundOnly,
-                  SpeecharaMiniWindowCoordinator.shouldPresentMiniWindow() else {
-                SpeecharaMiniWindowCoordinator.closeMiniWindow(
-                    restoringMainWindow: !presentationStore.isBackgroundOnly
-                )
-                return
-            }
-
-            SpeecharaMiniWindowCoordinator.presentMiniWindowOverOtherApps()
+        SpeecharaMiniWindowCoordinator.synchronize(
+            enabled: isMiniWindowEnabled,
+            listening: viewModel.isListening,
+            backgroundOnly: presentationStore.isBackgroundOnly,
+            suppressed: Date() < suppressMiniWindowUntil
+        ) {
+            openWindow(id: "speechara-listening-mini")
         }
     }
 }
@@ -317,12 +290,6 @@ final class SpeecharaAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-
-        DispatchQueue.main.async {
-            NSApp.windows
-                .filter { $0.title == "Speechara" }
-                .forEach { $0.close() }
-        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -330,8 +297,9 @@ final class SpeecharaAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
+        if !flag || SpeecharaMiniWindowCoordinator.isMiniWindowVisible {
             NotificationCenter.default.post(name: .speecharaOpenMainWindow, object: nil)
+            return false
         }
 
         return true
@@ -532,7 +500,7 @@ private struct SpeecharaListeningMiniView: View {
         .padding(18)
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 420, idealWidth: 720, maxWidth: .infinity, minHeight: 300, idealHeight: 420, maxHeight: .infinity)
-        .background(SpeecharaFloatingMiniWindowConfigurator())
+        .background(ListeningWindowAnchor(role: .mini))
         .onAppear {
             SpeecharaDiagnostics.app.notice(
                 "mini window appeared generation=\(presentationStore.miniWindowGeneration.uuidString, privacy: .public) transcriptChars=\(viewModel.subtitlesText.count, privacy: .public) translationChars=\(viewModel.translatedText.count, privacy: .public) transcriptDraftChars=\(viewModel.liveSubtitlePreview.count, privacy: .public) translationDraftChars=\(viewModel.liveTranslationPreview.count, privacy: .public)"
@@ -856,284 +824,6 @@ private struct SpeecharaMiniTranscriptPanel: View {
         scrollWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: workItem)
     }
-}
-
-private struct SpeecharaFloatingMiniWindowConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        configureWindow(for: view)
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        configureWindow(for: nsView)
-    }
-
-    private func configureWindow(for view: NSView) {
-        DispatchQueue.main.async {
-            guard let window = view.window else {
-                return
-            }
-
-            window.level = .floating
-            window.collectionBehavior.insert(.canJoinAllSpaces)
-            window.collectionBehavior.insert(.fullScreenAuxiliary)
-            window.hidesOnDeactivate = false
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.titlebarSeparatorStyle = .none
-            window.styleMask.insert(.resizable)
-            window.standardWindowButton(.closeButton)?.isHidden = true
-            window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-            window.standardWindowButton(.zoomButton)?.isHidden = true
-            window.isMovableByWindowBackground = true
-            window.minSize = NSSize(width: 420, height: 300)
-            window.maxSize = NSSize(width: 960, height: 680)
-            window.identifier = NSUserInterfaceItemIdentifier("speechara-listening-mini")
-            window.orderFrontRegardless()
-        }
-    }
-}
-
-@MainActor
-enum SpeecharaMiniWindowCoordinator {
-    private static let mainWindowTitle = "Speechara"
-    private static let miniWindowIdentifier = NSUserInterfaceItemIdentifier("speechara-listening-mini")
-    private static let coveredSampleColumns = 12
-    private static let coveredSampleRows = 8
-    private static let coveredSampleThreshold = 0.94
-    private static weak var mainWindowHiddenForMiniWindow: NSWindow?
-    private static var hiddenMainWindowBounds: CGRect?
-    private static var coveringApplicationPID: pid_t?
-
-    static func shouldPresentMiniWindow() -> Bool {
-        guard let mainWindow = NSApp.windows.first(where: { $0.title == mainWindowTitle }) else {
-            return true
-        }
-
-        if mainWindowHiddenForMiniWindow === mainWindow {
-            return isHiddenMainWindowStillCovered()
-        }
-
-        guard mainWindow.isVisible, !mainWindow.isMiniaturized else {
-            return true
-        }
-
-        // AppKit is a useful fast path, but it can report this app as visible
-        // when several foreign windows together cover it. Confirm with the
-        // actual WindowServer stacking order in that case.
-        return !mainWindow.occlusionState.contains(.visible)
-            || isMainWindowFullyCoveredByOtherApps(mainWindow)
-    }
-
-    static func hideMainWindowIfNeeded() {
-        guard mainWindowHiddenForMiniWindow == nil,
-              let mainWindow = NSApp.windows.first(where: { $0.title == mainWindowTitle }),
-              mainWindow.isVisible,
-              !mainWindow.isMiniaturized,
-              let windowInfo = onScreenWindowInfo(),
-              let mainInfo = windowInfo.first(where: {
-                  integerValue($0[kCGWindowNumber as String]) == mainWindow.windowNumber
-              }),
-              let bounds = windowBounds(from: mainInfo[kCGWindowBounds as String]) else {
-            // When Webex is in a separate full-screen Space, the main window is
-            // already absent from that Space and must remain attached to its own one.
-            return
-        }
-
-        hiddenMainWindowBounds = bounds
-        coveringApplicationPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        mainWindowHiddenForMiniWindow = mainWindow
-        mainWindow.orderOut(nil)
-    }
-
-    static func presentMiniWindowOverOtherApps() {
-        for window in NSApp.windows {
-            if isMiniWindow(window) {
-                window.level = .floating
-                window.collectionBehavior.insert(.canJoinAllSpaces)
-                window.collectionBehavior.insert(.fullScreenAuxiliary)
-                window.hidesOnDeactivate = false
-                window.orderFrontRegardless()
-            }
-        }
-    }
-
-    static var isMiniWindowVisible: Bool {
-        NSApp.windows.contains { isMiniWindow($0) && $0.isVisible }
-    }
-
-    static func closeMiniWindow(restoringMainWindow: Bool = true) {
-        NSApp.windows
-            .filter(isMiniWindow)
-            .forEach { $0.close() }
-
-        if restoringMainWindow {
-            restoreMainWindowIfNeeded()
-        }
-    }
-
-    static func hideAllWindowsForBackgroundMode() {
-        closeMiniWindow(restoringMainWindow: false)
-
-        if mainWindowHiddenForMiniWindow == nil,
-           let mainWindow = NSApp.windows.first(where: { $0.title == mainWindowTitle }) {
-            mainWindowHiddenForMiniWindow = mainWindow
-        }
-
-        hiddenMainWindowBounds = nil
-        coveringApplicationPID = nil
-
-        NSApp.windows
-            .filter { window in
-                !isMiniWindow(window)
-                    && window.isVisible
-            }
-            .forEach { $0.orderOut(nil) }
-    }
-
-    static func restoreWindowsForUserRequest() {
-        closeMiniWindow(restoringMainWindow: false)
-        restoreMainWindowIfNeeded()
-    }
-
-    private static func isMiniWindow(_ window: NSWindow) -> Bool {
-        window.identifier == miniWindowIdentifier || window.title == SL("Listening")
-    }
-
-    private static func isMainWindowFullyCoveredByOtherApps(_ mainWindow: NSWindow) -> Bool {
-        guard let windowInfo = onScreenWindowInfo() else {
-            return false
-        }
-
-        // Full-screen meeting apps such as Webex live in their own macOS Space.
-        // In that state the still-visible AppKit window is absent from WindowServer's
-        // on-screen list, which means it is completely unavailable to the user.
-        guard let mainIndex = windowInfo.firstIndex(where: {
-            integerValue($0[kCGWindowNumber as String]) == mainWindow.windowNumber
-        }) else {
-            return true
-        }
-
-        guard
-              let mainBounds = windowBounds(from: windowInfo[mainIndex][kCGWindowBounds as String]),
-              mainBounds.width > 0,
-              mainBounds.height > 0 else {
-            return false
-        }
-
-        let coveringBounds = windowInfo[..<mainIndex].compactMap { info -> CGRect? in
-            guard integerValue(info[kCGWindowLayer as String]) == 0,
-                  let ownerPID = integerValue(info[kCGWindowOwnerPID as String]),
-                  ownerPID != ProcessInfo.processInfo.processIdentifier,
-                  (numberValue(info[kCGWindowAlpha as String]) ?? 1) > 0.05,
-                  let bounds = windowBounds(from: info[kCGWindowBounds as String]),
-                  bounds.intersects(mainBounds) else {
-                return nil
-            }
-            return bounds
-        }
-
-        guard !coveringBounds.isEmpty else {
-            return false
-        }
-
-        return isCovered(mainBounds, by: coveringBounds)
-    }
-
-    private static func isHiddenMainWindowStillCovered() -> Bool {
-        guard let mainBounds = hiddenMainWindowBounds,
-              let windowInfo = onScreenWindowInfo() else {
-            return false
-        }
-
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let coveringPID = frontmostPID != ownPID ? frontmostPID : coveringApplicationPID
-
-        guard let coveringPID else {
-            return false
-        }
-
-        let coveringBounds = windowInfo.compactMap { info -> CGRect? in
-            guard integerValue(info[kCGWindowLayer as String]) == 0,
-                  integerValue(info[kCGWindowOwnerPID as String]) == Int(coveringPID),
-                  (numberValue(info[kCGWindowAlpha as String]) ?? 1) > 0.05,
-                  let bounds = windowBounds(from: info[kCGWindowBounds as String]),
-                  bounds.intersects(mainBounds) else {
-                return nil
-            }
-            return bounds
-        }
-
-        return isCovered(mainBounds, by: coveringBounds)
-    }
-
-    private static func isCovered(_ mainBounds: CGRect, by coveringBounds: [CGRect]) -> Bool {
-        guard !coveringBounds.isEmpty else {
-            return false
-        }
-
-        let sampleWidth = mainBounds.width / CGFloat(coveredSampleColumns)
-        let sampleHeight = mainBounds.height / CGFloat(coveredSampleRows)
-        var coveredSamples = 0
-        let totalSamples = coveredSampleColumns * coveredSampleRows
-
-        for column in 0 ..< coveredSampleColumns {
-            for row in 0 ..< coveredSampleRows {
-                let point = CGPoint(
-                    x: mainBounds.minX + (CGFloat(column) + 0.5) * sampleWidth,
-                    y: mainBounds.minY + (CGFloat(row) + 0.5) * sampleHeight
-                )
-                if coveringBounds.contains(where: { $0.contains(point) }) {
-                    coveredSamples += 1
-                }
-            }
-        }
-
-        return Double(coveredSamples) / Double(totalSamples) >= coveredSampleThreshold
-    }
-
-    private static func restoreMainWindowIfNeeded() {
-        guard let mainWindow = mainWindowHiddenForMiniWindow else {
-            return
-        }
-
-        mainWindowHiddenForMiniWindow = nil
-        hiddenMainWindowBounds = nil
-        coveringApplicationPID = nil
-        mainWindow.orderFront(nil)
-    }
-
-    private static func onScreenWindowInfo() -> [[String: Any]]? {
-        CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]]
-    }
-
-    private static func windowBounds(from value: Any?) -> CGRect? {
-        guard let dictionary = value as? [String: Any],
-              let x = numberValue(dictionary["X"]),
-              let y = numberValue(dictionary["Y"]),
-              let width = numberValue(dictionary["Width"]),
-              let height = numberValue(dictionary["Height"]) else {
-            return nil
-        }
-        return CGRect(x: x, y: y, width: width, height: height)
-    }
-
-    private static func integerValue(_ value: Any?) -> Int? {
-        (value as? NSNumber)?.intValue ?? value as? Int
-    }
-
-    private static func numberValue(_ value: Any?) -> CGFloat? {
-        if let number = value as? NSNumber {
-            return CGFloat(number.doubleValue)
-        }
-        return value as? CGFloat
-    }
-
 }
 
 private struct SpeecharaMenuBarMenu: View {

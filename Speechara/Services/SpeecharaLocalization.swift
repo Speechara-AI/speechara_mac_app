@@ -199,6 +199,11 @@ final class SpeecharaLocalizationStore: ObservableObject {
         .russian: [
             "Me": "Я",
             "Speak translation": "Озвучивать перевод",
+            "Dubbing": "Дубляж",
+            "Original": "Оригинал",
+            "Original volume during dubbing": "Громкость оригинала во время дубляжа",
+            "Full volume between phrases": "В паузах оригинал звучит на полной громкости",
+            "Couldn’t lower the original audio. Turn dubbing off and on to retry.": "Не удалось приглушить оригинал. Выключите и снова включите дубляж.",
             "Speak translated system audio using the Mac voice. Use headphones.": "Озвучивать перевод системного звука голосом Mac. Используйте наушники.",
             "Your Mac reads translated system audio at no extra cost. Select headphones as your Mac output.": "Mac озвучит перевод системного звука без доплаты. Выберите наушники для вывода звука в macOS.",
             "Install a macOS voice for this language and turn speech back on. Subtitles are still available.": "Установите голос для этого языка в macOS и снова включите озвучку. Субтитры доступны.",

@@ -487,6 +487,13 @@ private struct SpeecharaListeningMiniView: View {
                 miniStopButton
             }
 
+            if viewModel.isSystemAudioListening {
+                DubbingControls(viewModel: viewModel, compact: true)
+                if let message = viewModel.voiceMessage ?? viewModel.translationMessage {
+                    Text(message).font(.caption).foregroundStyle(.orange)
+                }
+            }
+
             if viewModel.isTranslationEnabled {
                 resizableTranscriptLayout
                 .layoutPriority(1)

@@ -121,9 +121,36 @@ final class SpokenTranslation {
     }
 }
 
+extension AVAudioPlayerNode {
+    func connectForDubbing(to engine: AVAudioEngine, format: AVAudioFormat) throws {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            try engine.connectNode(self, to: engine.mainMixerNode, format: format)
+            return
+        }
+        #endif
+        engine.connect(self, to: engine.mainMixerNode, format: format)
+    }
+
+    func startDubbingIfNeeded() throws {
+        guard !isPlaying else { return }
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            try playAudio()
+            return
+        }
+        #endif
+        play()
+    }
+}
+
 /// Render PCM inside Speechara so the system audio tap can exclude our process.
 @MainActor
 final class MacTranslationAudio: TranslationAudioOutput {
+    var onPlaybackChanged: ((Bool) -> Void)?
+    private var playing = false {
+        didSet { if playing != oldValue { onPlaybackChanged?(playing) } }
+    }
     private let engine: AVAudioEngine
     private let player = AVAudioPlayerNode()
     private var voice: AVSpeechSynthesisVoice?
@@ -174,12 +201,16 @@ final class MacTranslationAudio: TranslationAudioOutput {
         synthesizer.write(utterance) { [weak self] buffer in
             DispatchQueue.main.async {
                 guard let self, self.playbackID == id else { return }
-                self.consume(buffer as? AVAudioPCMBuffer, id: id)
+                do {
+                    try self.consume(buffer as? AVAudioPCMBuffer, id: id)
+                } catch {
+                    self.finish(id, false)
+                }
             }
         }
     }
 
-    private func consume(_ buffer: AVAudioPCMBuffer?, id: UUID) {
+    private func consume(_ buffer: AVAudioPCMBuffer?, id: UUID) throws {
         guard let buffer, engine.isRunning else { return finish(id, false) }
         if buffer.frameLength == 0 {
             guard let lastBuffer else { return finish(id, false) }
@@ -187,19 +218,21 @@ final class MacTranslationAudio: TranslationAudioOutput {
             player.scheduleBuffer(lastBuffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 DispatchQueue.main.async { self?.finish(id, true) }
             }
-            if !player.isPlaying { player.play() }
+            try player.startDubbingIfNeeded()
+            playing = true
             return
         }
         if format == nil {
             guard buffer.format.commonFormat == .pcmFormatFloat32 else { return finish(id, false) }
-            engine.connect(player, to: engine.mainMixerNode, format: buffer.format)
+            try player.connectForDubbing(to: engine, format: buffer.format)
             format = buffer.format
         }
         guard format == buffer.format else { return finish(id, false) }
         // Hold one buffer so the end callback tracks actual playback, not synthesis.
         if let lastBuffer {
             player.scheduleBuffer(lastBuffer)
-            if !player.isPlaying { player.play() }
+            try player.startDubbingIfNeeded()
+            playing = true
         }
         lastBuffer = buffer
     }
@@ -207,6 +240,7 @@ final class MacTranslationAudio: TranslationAudioOutput {
     private func finish(_ id: UUID, _ success: Bool) {
         guard playbackID == id else { return }
         playbackID = nil
+        playing = false
         let callback = completion
         completion = nil
         synth = nil
@@ -220,6 +254,7 @@ final class MacTranslationAudio: TranslationAudioOutput {
         synth = nil
         lastBuffer = nil
         player.stop()
+        playing = false
         engine.stop()
         if format != nil { engine.disconnectNodeOutput(player) }
         format = nil

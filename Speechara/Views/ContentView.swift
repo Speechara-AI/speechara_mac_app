@@ -267,11 +267,17 @@ struct ContentView: View {
 
     private var heroSection: some View {
         SurfaceCard(accent: primaryActionTint.opacity(0.16), contentPadding: 12) {
-            ViewThatFits(in: .horizontal) {
-                fullToolbar
-                compactToolbar
+            VStack(alignment: .leading, spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    fullToolbar
+                    compactToolbar
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if viewModel.isSystemAudioListening {
+                    Divider()
+                    DubbingControls(viewModel: viewModel)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity)
     }
@@ -718,7 +724,6 @@ struct ContentView: View {
                     onIncrease: viewModel.increaseTranslationFontSize
                 )
 
-                spokenTranslationButton
                 translationCopyButton
                 translationAIActionBlock
             }
@@ -733,7 +738,6 @@ struct ContentView: View {
                 )
 
                 Spacer(minLength: 4)
-                spokenTranslationButton
                 translationCopyButton
                 translationAIActionBlock(isCompact: true)
                 translationViewMenu
@@ -774,16 +778,6 @@ struct ContentView: View {
             isEnabled: !viewModel.subtitlesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             action: viewModel.copyTranscriptToPasteboard
         )
-    }
-
-    private var spokenTranslationButton: some View {
-        Toggle(isOn: $viewModel.isVoiceEnabled) {
-            Label(SL("Speak translation"), systemImage: viewModel.isVoiceEnabled ? "speaker.wave.2.fill" : "speaker.slash")
-                .labelStyle(.iconOnly)
-        }
-        .toggleStyle(.button)
-        .disabled(!viewModel.isTranslationEnabled || viewModel.isBusy)
-        .help(SL("Speak translated system audio using the Mac voice. Use headphones."))
     }
 
     private var translationCopyButton: some View {
@@ -1045,6 +1039,66 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct DubbingControls: View {
+    @ObservedObject var viewModel: SubtitleViewModel
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: compact ? 8 : 14) {
+            Toggle(isOn: Binding(get: { viewModel.isVoiceEnabled }, set: viewModel.setLiveDubbing)) {
+                Label(SL("Dubbing"), systemImage: viewModel.isSpeakingTranslation ? "waveform" : "headphones")
+                    .foregroundStyle(viewModel.isVoiceEnabled ? Color.accentColor : .primary)
+                    .fontWeight(.semibold)
+            }
+            .toggleStyle(.switch)
+            .fixedSize()
+            .disabled(viewModel.isBusy && !viewModel.isVoiceEnabled)
+            .help(SL("Speak translated system audio using the Mac voice. Use headphones."))
+
+            if !viewModel.isTranslationEnabled {
+                Picker(SL("Live translation"), selection: $viewModel.selectedTranslationLanguage) {
+                    ForEach(viewModel.availableTranslationLanguages) { language in
+                        Text(language.displayName).tag(language)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 170)
+            } else {
+                Divider().frame(height: 17)
+                Group {
+                    Text(SL("Original"))
+                        .fontWeight(.medium)
+                        .fixedSize()
+                    Slider(value: Binding(
+                        get: { viewModel.originalVolume },
+                        set: { viewModel.originalVolume = ($0 * 100).rounded() / 100 }
+                    ), in: 0...1) {
+                        Text(SL("Original volume during dubbing"))
+                    }
+                    .labelsHidden()
+                    .frame(minWidth: 66, maxWidth: compact ? 160 : 210)
+                    .accessibilityValue(viewModel.originalVolume.formatted(.percent))
+                    Text(viewModel.originalVolume.formatted(.percent))
+                        .monospacedDigit()
+                        .frame(width: 46, alignment: .trailing)
+                }
+                .disabled(viewModel.mixUnavailable)
+                .help(SL("Original volume during dubbing"))
+                if !compact {
+                    Text(SL("Full volume between phrases"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: compact ? 12 : 13, design: .rounded))
+        .controlSize(compact ? .small : .regular)
     }
 }
 

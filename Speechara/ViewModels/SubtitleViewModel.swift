@@ -142,13 +142,43 @@ final class SubtitleViewModel: ObservableObject {
             if !isTranslationEnabled { isVoiceEnabled = false }
         }
     }
+    private static let originalVolumeKey = "speechara.voice.originalVolume"
+    @Published var originalVolume: Double = 0.25 {
+        didSet {
+            defaults.set(originalVolume, forKey: Self.originalVolumeKey)
+            mix?.update(speaking: isSpeakingTranslation, originalVolume: originalVolume)
+        }
+    }
+    @Published private(set) var isSpeakingTranslation = false
+    @Published private(set) var mixUnavailable = false
+    private var mix: OriginalAudioMix?
+
+    func setLiveDubbing(_ enabled: Bool) {
+        guard isSystemAudioListening, !isStoppingSession else { return }
+        let wasTranslating = isTranslationEnabled
+        if enabled && !wasTranslating { isTranslationEnabled = true }
+        isVoiceEnabled = enabled
+        guard isVoiceEnabled else {
+            if !wasTranslating { isTranslationEnabled = false }
+            return
+        }
+        guard !wasTranslating || (!isTranslationAvailable && translationPreparationTask == nil) else { return }
+        // Start with the current conversation, not the backlog from a transcript-only session.
+        let generation = streamingSessionGeneration
+        let previous = Set(sessionTurns.filter(\.isClosed).map(\.id))
+        translationPreparationTask?.cancel()
+        translationPreparationTask = Task { [weak self] in
+            await self?.prepareTranslationIfPossible(for: generation, excluding: previous)
+        }
+    }
+
     @Published private(set) var voiceMessage: String?
     @Published var isVoiceEnabled = false {
         didSet {
+            guard oldValue != isVoiceEnabled else { return }
             voiceMessage = nil
             if !isVoiceEnabled {
-                voice?.stop()
-                voice = nil
+                releaseVoice()
             } else if isSystemAudioListening {
                 prepareVoice()
                 voice?.start(excludesOwnAudio: excludesOwnAudio)
@@ -160,7 +190,20 @@ final class SubtitleViewModel: ObservableObject {
 
     private func prepareVoice() {
         guard isVoiceEnabled, isTranslationEnabled else { return }
-        let voice = SpokenTranslation(output: MacTranslationAudio())
+        let output = MacTranslationAudio()
+        let voice = SpokenTranslation(output: output)
+        mix = OriginalAudioMix { [weak self, weak voice] in
+            Task { @MainActor [weak self, weak voice] in
+                guard let self, let voice, self.voice === voice else { return }
+                self.mixUnavailable = true
+                self.voiceMessage = SL("Couldn’t lower the original audio. Turn dubbing off and on to retry.")
+            }
+        }
+        output.onPlaybackChanged = { [weak self] playing in
+            guard let self else { return }
+            self.isSpeakingTranslation = playing
+            self.mix?.update(speaking: playing, originalVolume: self.originalVolume)
+        }
         self.voice = voice
         voice.onFailure = { [weak self] error in
             self?.isVoiceEnabled = false
@@ -169,15 +212,24 @@ final class SubtitleViewModel: ObservableObject {
                 : SL("Speech stopped. Check your audio output and restart listening. Subtitles are still available.")
         }
         voice.onSkip = { [weak self] in
+            guard self?.mixUnavailable == false else { return }
             self?.voiceMessage = SL("Speech skipped delayed lines to catch up. The full translation is on screen.")
         }
         voice.prepare(language: selectedTranslationLanguage.languageCode)
     }
 
-    private func stopVoice() {
-        excludesOwnAudio = false
+    private func releaseVoice() {
         voice?.stop()
         voice = nil
+        mix?.stop()
+        mix = nil
+        mixUnavailable = false
+        isSpeakingTranslation = false
+    }
+
+    private func stopVoice() {
+        excludesOwnAudio = false
+        releaseVoice()
         voiceMessage = nil
     }
 
@@ -305,6 +357,9 @@ final class SubtitleViewModel: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        if let saved = defaults.object(forKey: Self.originalVolumeKey) as? Double {
+            originalVolume = max(0, min(1, saved))
+        }
         selectedSourceLanguage = SourceLanguageOption.supported(
             code: defaults.string(forKey: Self.sourceLanguageDefaultsKey)
         ) ?? .english
@@ -1993,7 +2048,10 @@ final class SubtitleViewModel: ObservableObject {
         )
     }
 
-    private func prepareTranslationIfPossible(for generation: UUID) async {
+    private func prepareTranslationIfPossible(for generation: UUID, excluding previous: Set<UUID> = []) async {
+        defer {
+            if generation == streamingSessionGeneration && !Task.isCancelled { translationPreparationTask = nil }
+        }
         guard generation == streamingSessionGeneration,
               isStreamingSessionPrepared,
               !Task.isCancelled else {
@@ -2037,7 +2095,7 @@ final class SubtitleViewModel: ObservableObject {
             liveTranslationEntry = nil
             let history = translationHistoryTurns()
             await liveTranslationService.replaceHistory(with: history)
-            await enqueueUntranslatedTurnsForTranslation(generation: generation)
+            await enqueueUntranslatedTurnsForTranslation(generation: generation, excluding: previous)
             SpeecharaDiagnostics.translation.notice(
                 "background translation preparation completed durationMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000))"
             )
@@ -2058,9 +2116,9 @@ final class SubtitleViewModel: ObservableObject {
         }
     }
 
-    private func enqueueUntranslatedTurnsForTranslation(generation: UUID) async {
+    private func enqueueUntranslatedTurnsForTranslation(generation: UUID, excluding previous: Set<UUID>) async {
         let untranslatedTurns = sessionTurns.filter {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            !previous.contains($0.id) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && $0.translationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
 

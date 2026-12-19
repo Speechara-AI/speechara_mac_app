@@ -43,7 +43,37 @@ extension SubtitleViewModel {
         let restored = SubtitleViewModel(defaults: defaults)
         precondition(restored.transcriptForAnswerAssist() == model.transcriptForAnswerAssist())
         precondition(restored.translationEntries.map(\.id) == ids)
+        precondition(model.originalVolume == 0.25)
+        model.originalVolume = 0
+        precondition(SubtitleViewModel(defaults: defaults).originalVolume == 0)
+        model.setLiveDubbing(true)
+        precondition(!model.isVoiceEnabled)
         model.isSystemAudioListening = true
+        model.isTranslationEnabled = true
+        model.isTranslationAvailable = true
+        model.excludesOwnAudio = true
+        model.setLiveDubbing(true)
+        precondition(model.isVoiceEnabled && model.voice != nil && !model.isSpeakingTranslation)
+        let firstVoice = model.voice
+        model.setLiveDubbing(true)
+        precondition(model.voice === firstVoice)
+        model.originalVolume = 0.46
+        model.setLiveDubbing(false)
+        precondition(model.voice == nil && model.mix == nil && model.isSystemAudioListening)
+        precondition(model.isTranslationEnabled && model.isTranslationAvailable)
+        precondition(SubtitleViewModel(defaults: defaults).originalVolume == 0.46)
+        model.excludesOwnAudio = false
+        model.setLiveDubbing(true)
+        precondition(!model.isVoiceEnabled && model.voice == nil && model.voiceMessage != nil)
+        model.excludesOwnAudio = true
+        model.isTranslationEnabled = false
+        model.isTranslationAvailable = false
+        model.setLiveDubbing(true)
+        precondition(model.isVoiceEnabled && model.isTranslationEnabled && model.translationPreparationTask != nil)
+        model.translationPreparationTask?.cancel()
+        model.stopVoice()
+        precondition(model.voice == nil && model.mix == nil && !model.isSpeakingTranslation)
+        print("PASS live dubbing toggle, saved original volume, feedback protection and retry")
         model.markBillingUsageStartedIfNeeded()
         let first = model.billingUsageIntervalStartedAt
         model.isMicrophoneListening = true

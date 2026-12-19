@@ -33,8 +33,6 @@ enum MicrophoneCaptureError: LocalizedError {
 
 final class MicrophoneCaptureService: @unchecked Sendable {
     private static let inputBusNumber: UInt32 = 1
-    private static let gateOpenThreshold = 0.025
-    private static let gateHoldChunks = 10
 
     private let captureQueue = DispatchQueue(label: "Speechara.MicrophoneCapture")
 
@@ -44,7 +42,6 @@ final class MicrophoneCaptureService: @unchecked Sendable {
     private var errorHandler: (@Sendable (String) -> Void)?
     private var levelHandler: (@Sendable (Double) -> Void)?
     private var encoder = AudioChunkEncoder()
-    private var microphoneGateChunksRemaining = 0
 
     static func availableDevices() -> [MicrophoneInputDevice] {
         allInputDevices().map { device in
@@ -103,7 +100,6 @@ final class MicrophoneCaptureService: @unchecked Sendable {
             }
 
             encoder = AudioChunkEncoder()
-            microphoneGateChunksRemaining = 0
             levelHandler?(0)
 
             do {
@@ -182,13 +178,6 @@ final class MicrophoneCaptureService: @unchecked Sendable {
             sampleCount: Int(inNumberFrames * captureFormat.channelCount)
         )
 
-        guard shouldStreamMicrophoneAudio(level: level) else {
-            captureQueue.async { [weak self] in
-                self?.levelHandler?(level)
-            }
-            return noErr
-        }
-
         let pcmData = Data(bytes: rawAudioData, count: bytesPerBuffer)
         captureQueue.async { [weak self] in
             self?.levelHandler?(level)
@@ -251,21 +240,6 @@ final class MicrophoneCaptureService: @unchecked Sendable {
 
         audioUnit = nil
         captureFormat = nil
-        microphoneGateChunksRemaining = 0
-    }
-
-    private func shouldStreamMicrophoneAudio(level: Double) -> Bool {
-        if level >= Self.gateOpenThreshold {
-            microphoneGateChunksRemaining = Self.gateHoldChunks
-            return true
-        }
-
-        if microphoneGateChunksRemaining > 0 {
-            microphoneGateChunksRemaining -= 1
-            return true
-        }
-
-        return false
     }
 
     private static let inputCallback: AURenderCallback = { inRefCon, ioActionFlags, inTimeStamp, inBusNumber, inNumberFrames, _ in

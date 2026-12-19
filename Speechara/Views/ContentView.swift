@@ -492,16 +492,7 @@ struct ContentView: View {
 
                 if viewModel.isTranscriptSummaryVisible && !usesScrollableRowsWorkspace {
                     VSplitView {
-                        historyPanel(
-                            panelKind: .transcript,
-                            text: viewModel.subtitlesText,
-                            entries: viewModel.transcriptEntries,
-                            draftText: viewModel.liveSubtitlePreview,
-                            draftTimestamp: viewModel.liveUtteranceTimestamp,
-                            fontSize: viewModel.transcriptFontSize,
-                            isDialogueMode: true,
-                            placeholder: viewModel.transcriptPlaceholderText
-                        )
+                        historyPanel(for: .transcript)
                         .frame(minHeight: 180)
 
                         ResultPanel(
@@ -520,16 +511,7 @@ struct ContentView: View {
                     .frame(maxHeight: .infinity)
                 } else if viewModel.isTranscriptProtocolVisible {
                     VSplitView {
-                        historyPanel(
-                            panelKind: .transcript,
-                            text: viewModel.subtitlesText,
-                            entries: viewModel.transcriptEntries,
-                            draftText: viewModel.liveSubtitlePreview,
-                            draftTimestamp: viewModel.liveUtteranceTimestamp,
-                            fontSize: viewModel.transcriptFontSize,
-                            isDialogueMode: true,
-                            placeholder: viewModel.transcriptPlaceholderText
-                        )
+                        historyPanel(for: .transcript)
                         .frame(minHeight: 180)
 
                         ResultPanel(
@@ -547,16 +529,7 @@ struct ContentView: View {
                     }
                     .frame(maxHeight: .infinity)
                 } else {
-                    historyPanel(
-                        panelKind: .transcript,
-                        text: viewModel.subtitlesText,
-                        entries: viewModel.transcriptEntries,
-                        draftText: viewModel.liveSubtitlePreview,
-                        draftTimestamp: viewModel.liveUtteranceTimestamp,
-                        fontSize: viewModel.transcriptFontSize,
-                        isDialogueMode: true,
-                        placeholder: viewModel.transcriptPlaceholderText
-                    )
+                    historyPanel(for: .transcript)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -615,16 +588,7 @@ struct ContentView: View {
 
                 if viewModel.isTranslationSummaryVisible && !usesScrollableRowsWorkspace {
                     VSplitView {
-                        historyPanel(
-                            panelKind: .translation,
-                            text: viewModel.translatedText,
-                            entries: viewModel.translationEntries,
-                            draftText: viewModel.liveTranslationPreview,
-                            draftTimestamp: viewModel.liveUtteranceTimestamp,
-                            fontSize: viewModel.translationFontSize,
-                            isDialogueMode: true,
-                            placeholder: viewModel.translationPlaceholderText
-                        )
+                        historyPanel(for: .translation)
                         .frame(minHeight: 180)
 
                         ResultPanel(
@@ -643,16 +607,7 @@ struct ContentView: View {
                     .frame(maxHeight: .infinity)
                 } else if viewModel.isTranslationProtocolVisible {
                     VSplitView {
-                        historyPanel(
-                            panelKind: .translation,
-                            text: viewModel.translatedText,
-                            entries: viewModel.translationEntries,
-                            draftText: viewModel.liveTranslationPreview,
-                            draftTimestamp: viewModel.liveUtteranceTimestamp,
-                            fontSize: viewModel.translationFontSize,
-                            isDialogueMode: true,
-                            placeholder: viewModel.translationPlaceholderText
-                        )
+                        historyPanel(for: .translation)
                         .frame(minHeight: 180)
 
                         ResultPanel(
@@ -671,16 +626,7 @@ struct ContentView: View {
                     .frame(maxHeight: .infinity)
                 } else if viewModel.isTranslationAnswerVisible {
                     VSplitView {
-                        historyPanel(
-                            panelKind: .translation,
-                            text: viewModel.translatedText,
-                            entries: viewModel.translationEntries,
-                            draftText: viewModel.liveTranslationPreview,
-                            draftTimestamp: viewModel.liveUtteranceTimestamp,
-                            fontSize: viewModel.translationFontSize,
-                            isDialogueMode: true,
-                            placeholder: viewModel.translationPlaceholderText
-                        )
+                        historyPanel(for: .translation)
                         .frame(minHeight: 180)
 
                         ResultPanel(
@@ -698,16 +644,7 @@ struct ContentView: View {
                     }
                     .frame(maxHeight: .infinity)
                 } else {
-                    historyPanel(
-                        panelKind: .translation,
-                        text: viewModel.translatedText,
-                        entries: viewModel.translationEntries,
-                        draftText: viewModel.liveTranslationPreview,
-                        draftTimestamp: viewModel.liveUtteranceTimestamp,
-                        fontSize: viewModel.translationFontSize,
-                        isDialogueMode: true,
-                        placeholder: viewModel.translationPlaceholderText
-                    )
+                    historyPanel(for: .translation)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1084,39 +1021,27 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func historyPanel(
-        panelKind: DialoguePanelKind,
-        text: String,
-        entries: [DialogueEntry],
-        draftText: String,
-        draftTimestamp: Date?,
-        fontSize: CGFloat,
-        isDialogueMode: Bool,
-        placeholder: String
-    ) -> some View {
+    private func historyPanel(for panelKind: DialoguePanelKind) -> some View {
+        let isTranscript = panelKind == .transcript
+        let entries = isTranscript ? viewModel.transcriptEntries : viewModel.translationEntries
+        let drafts = isTranscript ? viewModel.liveTranscriptEntries : viewModel.liveTranslationEntry.map { [$0] } ?? []
+
         Group {
-            if entries.isEmpty
-                && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if entries.isEmpty && drafts.isEmpty {
                 EmptyPanelPlaceholder(
-                    text: placeholder,
+                    text: isTranscript ? viewModel.transcriptPlaceholderText : viewModel.translationPlaceholderText,
                     isWorkspaceEmptyState: true,
                     animatesWaveform: viewModel.hasActiveSession
                 )
-            } else if isDialogueMode {
+            } else {
                 DialogueHistoryPanel(
                     entries: entries,
-                    fontSize: fontSize,
-                    speakerLabel: viewModel.speakerDisplayLabel(for:),
-                    draftText: draftText,
-                    draftTimestamp: draftTimestamp,
-                    draftID: viewModel.liveUtteranceID,
+                    drafts: drafts,
+                    fontSize: isTranscript ? viewModel.transcriptFontSize : viewModel.translationFontSize,
                     hoveredEntryID: $hoveredDialogueEntryID,
                     panelKind: panelKind,
                     scrollTarget: $dialogueScrollTarget
                 )
-            } else {
-                ReadOnlyTextPanel(text: text, draftText: draftText, fontSize: fontSize)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1477,14 +1402,12 @@ private struct DialogueEntryOffsetPreferenceKey: PreferenceKey {
 
 private struct DialogueHistoryPanel: View {
     let entries: [DialogueEntry]
+    let drafts: [DialogueEntry]
     let fontSize: CGFloat
-    let speakerLabel: (Int) -> String
-    let draftText: String
-    let draftTimestamp: Date?
-    let draftID: UUID?
     @Binding var hoveredEntryID: UUID?
     let panelKind: DialoguePanelKind
     @Binding var scrollTarget: DialogueScrollTarget?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var scrollWorkItem: DispatchWorkItem?
     @State private var isPointerInside = false
     private let bottomAnchor = "dialogue-bottom-anchor"
@@ -1499,26 +1422,9 @@ private struct DialogueHistoryPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(entries) { entry in
-                        dialogueBlock(
-                            entryID: entry.id,
-                            text: entry.text,
-                            timestamp: entry.timestamp,
-                            speakerNumber: entry.speakerNumber,
-                            isDraft: entry.isDraft
-                        )
-                        .id(entry.id)
-                    }
-
-                    if !cleanDraft.isEmpty {
-                        dialogueBlock(
-                            entryID: draftID,
-                            text: cleanDraft,
-                            timestamp: draftTimestamp ?? Date(),
-                            speakerNumber: nil,
-                            isDraft: true
-                        )
-                        .accessibilityLabel(SL("Live draft"))
+                    ForEach(entries + drafts) { entry in
+                        dialogueBlock(entry)
+                            .id(entry.id)
                     }
 
                     Color.clear
@@ -1568,26 +1474,17 @@ private struct DialogueHistoryPanel: View {
             entrySignature = "empty"
         }
 
-        return "\(entrySignature)-\(cleanDraft)"
+        return "\(entrySignature)-\(drafts.map(\.plainText).joined(separator: "\n"))"
     }
 
-    private var cleanDraft: String {
-        draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var microphoneColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.38, green: 0.86, blue: 0.76)
+            : Color(red: 0.00, green: 0.39, blue: 0.33)
     }
 
-    private func dialogueBlock(
-        entryID: UUID?,
-        text: String,
-        timestamp: Date,
-        speakerNumber: Int?,
-        isDraft: Bool
-    ) -> some View {
-        inlineDialogueText(
-            text: text,
-            timestamp: timestamp,
-            speakerNumber: speakerNumber,
-            isDraft: isDraft
-        )
+    private func dialogueBlock(_ entry: DialogueEntry) -> some View {
+        inlineDialogueText(entry)
         .lineSpacing(fontSize * 0.32)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
@@ -1596,37 +1493,35 @@ private struct DialogueHistoryPanel: View {
         .background {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHighlighted(entryID) ? Color.accentColor.opacity(0.11) : Color.clear)
+                    .fill(rowBackground(for: entry))
 
-                if let entryID {
+                if !entry.isDraft {
                     GeometryReader { geometry in
                         Color.clear.preference(
                             key: DialogueEntryOffsetPreferenceKey.self,
-                            value: [entryID: geometry.frame(in: .named(coordinateSpaceName)).minY]
+                            value: [entry.id: geometry.frame(in: .named(coordinateSpaceName)).minY]
                         )
                     }
                 }
             }
         }
         .contentShape(Rectangle())
+        .accessibilityHint(entry.isDraft ? SL("Live draft") : "")
         .onHover { isHovering in
-            updateHoveredEntry(entryID, isHovering: isHovering)
+            updateHoveredEntry(entry.id, isHovering: isHovering)
         }
         .animation(.easeOut(duration: 0.12), value: hoveredEntryID)
     }
 
-    private func isHighlighted(_ entryID: UUID?) -> Bool {
-        guard let entryID else {
-            return false
+    private func rowBackground(for entry: DialogueEntry) -> Color {
+        let isHighlighted = hoveredEntryID == entry.id
+        if entry.isMicrophone {
+            return microphoneColor.opacity(isHighlighted ? 0.24 : 0.13)
         }
-        return hoveredEntryID == entryID
+        return isHighlighted ? Color.accentColor.opacity(0.11) : .clear
     }
 
-    private func updateHoveredEntry(_ entryID: UUID?, isHovering: Bool) {
-        guard let entryID else {
-            return
-        }
-
+    private func updateHoveredEntry(_ entryID: UUID, isHovering: Bool) {
         if isHovering {
             hoveredEntryID = entryID
         } else if hoveredEntryID == entryID {
@@ -1668,27 +1563,22 @@ private struct DialogueHistoryPanel: View {
         proxy.scrollTo(target.entryID, anchor: .top)
     }
 
-    private func inlineDialogueText(
-        text: String,
-        timestamp: Date,
-        speakerNumber: Int?,
-        isDraft: Bool
-    ) -> Text {
-        var prefix = Text(verbatim: "\(Self.timestampFormatter.string(from: timestamp)) ")
+    private func inlineDialogueText(_ entry: DialogueEntry) -> Text {
+        var prefix = Text(verbatim: "\(Self.timestampFormatter.string(from: entry.timestamp)) ")
             .font(.system(size: 11, weight: .medium, design: .rounded))
             .foregroundColor(Color.secondary.opacity(0.55))
 
-        if let speakerNumber {
+        if let speakerLabel = entry.speakerLabel {
             prefix = prefix
-                + Text(verbatim: "\(speakerLabel(speakerNumber)) · ")
+                + Text(verbatim: "\(speakerLabel) · ")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(microphoneColor)
         }
 
         return prefix
-            + Text(verbatim: text)
+            + Text(verbatim: entry.text)
                 .font(.system(size: fontSize))
-                .foregroundColor(isDraft ? .secondary : .primary)
+                .foregroundColor(entry.isDraft ? .secondary : .primary)
     }
 
     private func scrollToBottom(using proxy: ScrollViewProxy) {

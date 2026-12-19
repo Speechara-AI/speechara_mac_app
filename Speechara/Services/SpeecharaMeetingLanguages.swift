@@ -112,6 +112,26 @@ private enum SpeecharaMeetingLanguageCatalog {
     }
 }
 
+enum MeetingSpeakerLabels {
+    private static let microphoneLabels: [String: String] = [
+        "ar": "أنا", "be": "Я", "bg": "Аз", "bn": "আমি", "bs": "Ja",
+        "ca": "Jo", "cs": "Já", "da": "Jeg", "de": "Ich", "el": "Εγώ",
+        "en": "Me", "es": "Yo", "et": "Mina", "fa": "من", "fi": "Minä",
+        "fr": "Moi", "gu": "હું", "he": "אני", "hi": "मैं", "hr": "Ja",
+        "hu": "Én", "id": "Saya", "it": "Io", "ja": "私", "kn": "ನಾನು",
+        "ko": "나", "lt": "Aš", "lv": "Es", "mk": "Јас", "mr": "मी",
+        "ms": "Saya", "nl": "Ik", "no": "Jeg", "pl": "Ja", "pt": "Eu",
+        "ro": "Eu", "ru": "Я", "sk": "Ja", "sl": "Jaz", "sr": "Ја",
+        "sv": "Jag", "ta": "நான்", "te": "నేను", "th": "ฉัน", "tl": "Ako",
+        "tr": "Ben", "uk": "Я", "ur": "میں", "vi": "Tôi", "zh": "我",
+    ]
+
+    static func microphone(in languageCode: String) -> String? {
+        guard let language = languageCode.split(separator: "-").first else { return nil }
+        return microphoneLabels[language.lowercased()]
+    }
+}
+
 struct SourceLanguageOption: RawRepresentable, CaseIterable, Hashable, Identifiable, Sendable {
     let rawValue: String
 

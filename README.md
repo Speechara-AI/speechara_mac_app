@@ -12,10 +12,10 @@ Minimal native macOS SwiftUI MVP for a future live subtitles and translation too
 - Requests macOS screen and system audio recording permission when needed.
 - Requests microphone permission when you turn the microphone on during a live session.
 - Opens a pre-start setup sheet before each listening session.
-- Streams captured audio to Deepgram over WebSocket for live transcription using the selected source language.
-- Can mix optional live microphone audio into the same transcription stream while the session is already running.
-- Sends only final transcript chunks to DeepSeek for contextual translation when translation is enabled.
-- Optionally saves a compressed `.m4a` file into `~/Downloads/Speechara/` when local audio saving is enabled for the session.
+- Streams system and microphone audio independently through the authenticated Speechara proxy. Both mono streams share one recognition session ID.
+- Opens the primary stream at start and the other on its first signal. Each stream preserves 200 ms before sound and 800 ms after it, then sends only KeepAlive during silence.
+- Uses one translation session for both speakers, with previews and final translations keyed by turn.
+- Optionally saves a mixed `.m4a` recording that includes pauses.
 - Shows a live subtitle preview plus committed transcript lines and translated text in the UI.
 - Displays the latest saved M4A path in the UI.
 
@@ -33,12 +33,14 @@ Speechara/
     AudioSampleBufferConverter.swift Shared CMSampleBuffer -> PCM helpers
     AudioChunkEncoder.swift        Converts captured audio to 16 kHz mono linear16 chunks
     DeepSeekTranslationService.swift Stateless chat-completions translator with session history
-    DeepgramLiveTranscriptionService.swift WebSocket client for Deepgram live results
+    LiveTranscriptionSession.swift Audio gates, source routing and shared meeting deadlines
+    DeepgramLiveTranscriptionService.swift Per-source queue, recovery and result timing
+    DeepgramSocket.swift           Authorized WebSocket transport
     LocalAudioRecordingService.swift Writes optional local recordings from the mixed audio stream
     M4AAudioFileWriter.swift       Writes optional local M4A recordings during capture
-    MicrophoneCaptureService.swift Captures microphone audio with AVAudioEngine
-    MixedAudioStreamMixer.swift    Mixes system and microphone audio into one live stream
-    SystemAudioCaptureService.swift ScreenCaptureKit setup and capture lifecycle
+    MicrophoneCaptureService.swift Captures microphone audio with a Core Audio input unit
+    MixedAudioStreamMixer.swift    Mixes unfiltered audio for local recording
+    SystemAudioCaptureService.swift Core Audio process tap and capture lifecycle
 README.md
 ```
 
@@ -49,25 +51,20 @@ README.md
 3. Select the `Speechara` scheme.
 4. Press `Cmd+R` or use `Product > Run`.
 
-To enable live transcription in local development, add this environment variable in your Run scheme:
+Sign in to Speechara for live transcription. Run `./Scripts/test_audio_sources.sh` on macOS to check mono packets, silence filtering, recovery and M4A recording with synthetic audio. Run `./Scripts/test_live_meeting.sh` to check turn attribution, translation, history and usage accounting. Both suites run without an account or microphone.
 
-```text
-DEEPGRAM_API_KEY=your_deepgram_key_here
-DEEPSEEK_API_KEY=your_deepseek_key_here
-```
-
-For permission-sensitive local testing, the Debug build now also installs a stable copy to:
+For permission-sensitive local testing, set `SPEECHARA_INSTALL_LOCAL_APP=1` in the build environment. Each opted-in Debug build replaces the previous test copy in a folder excluded from Spotlight:
 
 ```bash
-~/Applications/Speechara.app
+"$HOME/Library/Application Support/Speechara Local Build.noindex/Speechara.app"
 ```
 
-That fixed path is the recommended app to launch when testing screen/system audio permissions, because macOS TCC can behave inconsistently with temporary app bundles inside Xcode `DerivedData`.
+That fixed path is the recommended app to launch when testing screen/system audio permissions, because macOS TCC can behave inconsistently with temporary app bundles inside Xcode `DerivedData`. For manual builds with `xcodebuild -derivedDataPath`, use a directory ending in `.noindex` to keep extra build products out of Spotlight.
 
 Optional terminal helpers:
 
 ```bash
-open /Users/alexdem/projects/MacOsApp/Speechara.xcodeproj
+open Speechara.xcodeproj
 ```
 
 If terminal builds point to Command Line Tools instead of full Xcode, switch the active developer directory after installing Xcode:
@@ -79,11 +76,8 @@ sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
 After one successful Debug build in Xcode, you can launch the stable installed copy with:
 
 ```bash
-open ~/Applications/Speechara.app
+open "$HOME/Library/Application Support/Speechara Local Build.noindex/Speechara.app"
 ```
-
-The stable installed copy is useful for macOS permissions, but it will not inherit Xcode scheme environment variables. For Deepgram testing, launch from the Xcode scheme that contains `DEEPGRAM_API_KEY`.
-The DeepSeek translation feature also requires launching from the Xcode scheme that contains `DEEPSEEK_API_KEY`.
 
 ## How to build a standard DMG installer
 
@@ -133,9 +127,3 @@ Notes:
 - `--no-layout` is useful in headless CI because the standard Finder layout step uses `osascript`.
 - Even without the custom layout step, the generated image still contains the `Applications` shortcut for manual drag-and-drop install.
 - For external distribution, sign and notarize the `.app` before shipping the DMG so Gatekeeper warnings stay minimal.
-
-## Next development steps
-
-1. Separate system and microphone speakers in the transcript so overlapping dialogue is easier to read.
-2. Persist final transcript and translation segments with timestamps instead of only plain text lines.
-3. Move the Deepgram and DeepSeek keys out of the Xcode scheme into Keychain or temporary-token auth for safer local distribution.

@@ -6,7 +6,7 @@ if [ "${CONFIGURATION:-}" != "Debug" ]; then
 fi
 
 if [ "${SPEECHARA_INSTALL_LOCAL_APP:-0}" != "1" ]; then
-  echo "Skipping local app install. Set SPEECHARA_INSTALL_LOCAL_APP=1 to copy Debug builds to ~/Applications."
+  echo "Skipping local app install. Set SPEECHARA_INSTALL_LOCAL_APP=1 to install a stable Debug build outside Spotlight."
   exit 0
 fi
 
@@ -16,7 +16,7 @@ if [ -z "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
 fi
 
 SOURCE_APP="${CODESIGNING_FOLDER_PATH:-${TARGET_BUILD_DIR}/${WRAPPER_NAME}}"
-DESTINATION_DIR="${HOME}/Applications"
+DESTINATION_DIR="${HOME}/Library/Application Support/Speechara Local Build.noindex"
 DESTINATION_APP="${DESTINATION_DIR}/${WRAPPER_NAME}"
 STAGING_APP="${DESTINATION_APP}.staging"
 ENTITLEMENTS_PATH="${CODE_SIGN_ENTITLEMENTS:-}"

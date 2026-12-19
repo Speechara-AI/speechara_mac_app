@@ -1,728 +1,354 @@
 import Foundation
 import OSLog
 
-enum DeepgramLiveTranscriptionError: LocalizedError {
-    case authenticationRequired
-    case invalidRequest
-    case alreadyConnected
-    case connectionFailed(String)
-    case sendFailed(Error)
-    case receiveFailed(Error)
-    case serverError(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .authenticationRequired:
-            return "Sign in to start live transcription."
-        case .invalidRequest:
-            return "The app could not create the live transcription request."
-        case .alreadyConnected:
-            return "Live transcription is already connected."
-        case .connectionFailed(let message):
-            return "The app could not open the live transcription connection: \(message)"
-        case .sendFailed(let error):
-            return "The app could not stream audio for transcription: \(error.localizedDescription)"
-        case .receiveFailed(let error):
-            return "The app could not receive a transcription update: \(error.localizedDescription)"
-        case .serverError(let message):
-            return "The transcription service returned an error: \(message)"
-        }
-    }
-}
-
-private enum DeepgramWebSocketOpenError: LocalizedError {
-    case timedOut
-    case closed(URLSessionWebSocketTask.CloseCode, String?)
-    case transport(Error)
-
-    var errorDescription: String? {
-        switch self {
-        case .timedOut:
-            return "The transcription service did not accept the connection in time."
-        case .closed(let code, let reason):
-            if let reason, !reason.isEmpty {
-                return "The transcription service closed the connection before it was ready. Code \(code.rawValue): \(reason)"
-            }
-
-            return "The transcription service closed the connection before it was ready. Code \(code.rawValue)."
-        case .transport(let error):
-            return error.localizedDescription
-        }
-    }
-}
-
-private final class DeepgramWebSocketOpenObserver: NSObject, URLSessionWebSocketDelegate, URLSessionTaskDelegate {
-    private let lock = NSLock()
-    private var continuations = [Int: CheckedContinuation<Void, Error>]()
-    private var completedTaskIDs = Set<Int>()
-    private var completedResults = [Int: Result<Void, Error>]()
-
-    func prepare(for taskIdentifier: Int) {
-        lock.lock()
-        continuations.removeValue(forKey: taskIdentifier)
-        completedTaskIDs.remove(taskIdentifier)
-        completedResults.removeValue(forKey: taskIdentifier)
-        lock.unlock()
-    }
-
-    func waitForOpen(taskIdentifier: Int, timeout: TimeInterval = 8) async throws {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-
-            if let result = completedResults.removeValue(forKey: taskIdentifier) {
-                lock.unlock()
-                continuation.resume(with: result)
-                return
-            }
-
-            continuations[taskIdentifier] = continuation
-            lock.unlock()
-
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) { [weak self] in
-                self?.complete(
-                    taskIdentifier: taskIdentifier,
-                    with: .failure(DeepgramWebSocketOpenError.timedOut)
-                )
-            }
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        webSocketTask: URLSessionWebSocketTask,
-        didOpenWithProtocol protocol: String?
-    ) {
-        complete(taskIdentifier: webSocketTask.taskIdentifier, with: .success(()))
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        webSocketTask: URLSessionWebSocketTask,
-        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
-        reason: Data?
-    ) {
-        let reasonText = reason.flatMap { String(data: $0, encoding: .utf8) }
-        complete(
-            taskIdentifier: webSocketTask.taskIdentifier,
-            with: .failure(DeepgramWebSocketOpenError.closed(closeCode, reasonText))
-        )
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-        guard let error else {
-            return
-        }
-
-        complete(
-            taskIdentifier: task.taskIdentifier,
-            with: .failure(DeepgramWebSocketOpenError.transport(error))
-        )
-    }
-
-    private func complete(taskIdentifier: Int, with result: Result<Void, Error>) {
-        lock.lock()
-
-        guard !completedTaskIDs.contains(taskIdentifier) else {
-            lock.unlock()
-            return
-        }
-
-        completedTaskIDs.insert(taskIdentifier)
-
-        if let continuation = continuations.removeValue(forKey: taskIdentifier) {
-            lock.unlock()
-            continuation.resume(with: result)
-            return
-        }
-
-        completedResults[taskIdentifier] = result
-        lock.unlock()
-    }
-}
-
 enum DeepgramTranscriptEvent {
     case interim(DeepgramTranscriptResult)
     case final(DeepgramTranscriptResult)
+
+    var result: DeepgramTranscriptResult {
+        switch self {
+        case .interim(let result), .final(let result): return result
+        }
+    }
 }
 
 struct DeepgramTranscriptResult: Sendable {
     let transcript: String
     let speechFinal: Bool
     let source: LiveAudioSource
-    let start: Double?
+    let start: Date?
 }
 
-actor DeepgramLiveTranscriptionService {
-    private static let diagnosticsInterval: TimeInterval = 5
-    // Never replay old meeting audio after a temporary network stall. Eight 64 ms
-    // chunks keep less than 0.6 s of audio waiting on the client.
-    private static let maximumPendingAudioChunks = 8
-    private static let reconnectDelayNanoseconds: [UInt64] = [
-        250_000_000,
-        750_000_000,
-        2_000_000_000,
-        4_000_000_000,
-    ]
-    private static let logger = Logger(subsystem: "ai.speechara.mac", category: "DeepgramLiveTranscription")
+@MainActor
+final class DeepgramLiveTranscriptionService {
+    private enum Frame {
+        case audio(Data, Date)
+        case keepAlive
+        case finalize
 
-    private let session: URLSession
-    private let webSocketOpenObserver: DeepgramWebSocketOpenObserver?
-    private let proxyService: SpeecharaBackendProxyService
-    private var currentSourceLanguageCode = ""
-    private var currentDiarize = false
-    private var currentUtterances = false
+        var message: URLSessionWebSocketTask.Message {
+            switch self {
+            case .audio(let data, _): return .data(data)
+            case .keepAlive: return .string(#"{"type":"KeepAlive"}"#)
+            case .finalize: return .string(#"{"type":"Finalize"}"#)
+            }
+        }
 
-    private var webSocketTask: URLSessionWebSocketTask?
-    private var receiveTask: Task<Void, Never>?
-    private var keepAliveTask: Task<Void, Never>?
-    private var audioSendLoopTask: Task<Void, Never>?
-    private var pendingAudioChunks = [Data]()
-    private var eventHandler: (@Sendable (DeepgramTranscriptEvent) -> Void)?
-    private var errorHandler: (@Sendable (String) -> Void)?
-    private var isStopping = false
-    private var didReportStreamingError = false
-    private var connectionGeneration = UUID()
-    private var lastDiagnosticsLogDate = Date()
-    private var lastResultDiagnosticsLogDate = Date()
-    private var firstAudioSentAtUptimeNanoseconds: UInt64?
-    private var sentAudioSampleCount: Int64 = 0
-    private var enqueuedChunkCount = 0
-    private var sentChunkCount = 0
-    private var sendDurationTotalMilliseconds = 0.0
-    private var sendDurationSampleCount = 0
-    private var reconnectAttemptCount = 0
-    private var inFlightAudioSendCount = 0
-    private var droppedAudioChunkCount = 0
-    private var maximumObservedPendingAudioChunks = 0
-    private var audioSendsDrainedContinuation: CheckedContinuation<Void, Never>?
+        var bytes: Int {
+            if case .audio(let data, _) = self { return data.count }
+            return 0
+        }
+    }
+
+    private let source: LiveAudioSource
+    private let query: [URLQueryItem]
+    private let now: LiveTranscriptionSession.Clock
+    private let makeSocket: () -> DeepgramSocket
+    private let opening: () -> Void
+    private let opened: () -> Void
+    private let result: (DeepgramTranscriptEvent) -> Void
+    private let failure: (LiveTranscriptionFailure) -> Void
+
+    private var socket: DeepgramSocket?
+    private var openingSince: Date?
+    private var retried = false
+    private var finishing = false
+    private var disconnected = false
+    private var gate = LiveAudioGate()
+    private(set) var inputGeneration = 0
+    private var pending = [Frame]()
+    private var pendingBytes = 0
+    private var sendingSince: Date?
+    private var lastSend = Date.distantPast
+    private var lastInput = Date.distantPast
+    private var unfinished = false
+    private var hasDraft = false
+    private var finalizingSince: Date?
+    private var sentBytes = 0
+    private var timeline = AudioTimeline()
+    private var lastFinal: (start: Double, text: String)?
+    var closed: Bool { socket == nil }
 
     init(
-        session: URLSession? = nil,
-        proxyService: SpeecharaBackendProxyService = SpeecharaBackendProxyService()
+        source: LiveAudioSource, id: UUID, language: String,
+        now: @escaping LiveTranscriptionSession.Clock,
+        makeSocket: @escaping () -> DeepgramSocket,
+        opening: @escaping () -> Void,
+        opened: @escaping () -> Void,
+        result: @escaping (DeepgramTranscriptEvent) -> Void,
+        failure: @escaping (LiveTranscriptionFailure) -> Void
     ) {
-        if let session {
-            self.session = session
-            self.webSocketOpenObserver = nil
-        } else {
-            let webSocketOpenObserver = DeepgramWebSocketOpenObserver()
-            self.webSocketOpenObserver = webSocketOpenObserver
-            self.session = URLSession(
-                configuration: .default,
-                delegate: webSocketOpenObserver,
-                delegateQueue: nil
-            )
-        }
-
-        self.proxyService = proxyService
+        self.source = source
+        self.now = now
+        self.makeSocket = makeSocket
+        self.opening = opening
+        self.opened = opened
+        self.result = result
+        self.failure = failure
+        query = [
+            URLQueryItem(name: "speechara_session_id", value: id.uuidString),
+            URLQueryItem(name: "model", value: "nova-3"),
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "encoding", value: "linear16"),
+            URLQueryItem(name: "sample_rate", value: "16000"),
+            URLQueryItem(name: "channels", value: "1"),
+            URLQueryItem(name: "interim_results", value: "true"),
+            URLQueryItem(name: "punctuate", value: "true"),
+            URLQueryItem(name: "smart_format", value: "true"),
+            URLQueryItem(name: "diarize", value: "false"),
+            URLQueryItem(name: "utterances", value: "true"),
+            URLQueryItem(name: "vad_events", value: "true"),
+            URLQueryItem(name: "endpointing", value: "500"),
+        ]
     }
 
-    func connect(
-        sourceLanguageCode: String,
-        diarize: Bool = false,
-        utterances: Bool = false,
-        eventHandler: @escaping @Sendable (DeepgramTranscriptEvent) -> Void,
-        errorHandler: @escaping @Sendable (String) -> Void
-    ) async throws {
-        SpeecharaDiagnostics.transcription.notice("connect requested language=\(sourceLanguageCode) diarize=\(diarize) utterances=\(utterances)")
-        guard webSocketTask == nil else {
-            SpeecharaDiagnostics.transcription.error("connect rejected: websocket already exists")
-            throw DeepgramLiveTranscriptionError.alreadyConnected
-        }
-
-        self.eventHandler = eventHandler
-        self.errorHandler = errorHandler
-        self.isStopping = false
-        self.didReportStreamingError = false
-        self.connectionGeneration = UUID()
-        self.currentSourceLanguageCode = sourceLanguageCode
-        self.currentDiarize = diarize
-        self.currentUtterances = utterances
-        self.reconnectAttemptCount = 0
-        resetDiagnostics()
-
-        do {
-            try await openWebSocket()
-        } catch {
-            cleanup()
-            throw error
+    func open() {
+        guard !finishing, socket == nil else { return }
+        let current = makeSocket()
+        socket = current
+        openingSince = now()
+        opening()
+        current.connect(query: query) { [weak self, weak current] event in
+            guard let self, let current, self.socket === current else { return }
+            self.handle(event)
         }
     }
 
-    func sendAudio(_ audioData: Data) {
-        guard !audioData.isEmpty, !isStopping, !didReportStreamingError, let webSocketTask else {
-            SpeecharaDiagnostics.audio.debug("audio chunk dropped bytes=\(audioData.count) stopping=\(self.isStopping) hasSocket=\(self.webSocketTask != nil) reportedError=\(self.didReportStreamingError)")
-            return
-        }
-
-        enqueuedChunkCount += 1
-        if pendingAudioChunks.count >= Self.maximumPendingAudioChunks {
-            let numberToDrop = pendingAudioChunks.count - Self.maximumPendingAudioChunks + 1
-            pendingAudioChunks.removeFirst(numberToDrop)
-            droppedAudioChunkCount += numberToDrop
-            Self.logger.warning(
-                "dropped stale audio chunks count=\(numberToDrop, privacy: .public) totalDropped=\(self.droppedAudioChunkCount, privacy: .public)"
-            )
-        }
-        pendingAudioChunks.append(audioData)
-        maximumObservedPendingAudioChunks = max(maximumObservedPendingAudioChunks, pendingAudioChunks.count)
-        logDiagnosticsIfNeeded(reason: "enqueue")
-        let generation = connectionGeneration
-
-        guard audioSendLoopTask == nil else {
-            return
-        }
-        audioSendLoopTask = Task { [weak self] in
-            await self?.runAudioSendLoop(on: webSocketTask, generation: generation)
-        }
-    }
-
-    func stop() async {
-        SpeecharaDiagnostics.transcription.notice(
-            "stop requested pendingAudio=\(self.pendingAudioChunks.count) inFlight=\(self.inFlightAudioSendCount) dropped=\(self.droppedAudioChunkCount)"
-        )
-        isStopping = true
-        pendingAudioChunks.removeAll()
-        audioSendLoopTask?.cancel()
-        await waitForOutstandingAudioSends()
-
-        if let webSocketTask {
+    private func handle(_ event: DeepgramSocketEvent) {
+        switch event {
+        case .opened:
+            guard let started = openingSince else { return }
+            guard now().timeIntervalSince(started) < 8 else { return recover(.timeout) }
+            openingSince = nil
+            lastSend = now()
+            opened()
+            flush()
+        case .message(let data):
             do {
-                try await webSocketTask.send(.string(#"{"type":"Finalize"}"#))
+                try receive(data)
             } catch {
-                handleStreamingError(DeepgramLiveTranscriptionError.sendFailed(error))
+                // A malformed message gives no information about the pending send.
+                if sendingSince != nil { disconnected = true } else { recover(.connection) }
             }
-
-            try? await Task.sleep(nanoseconds: 500_000_000)
-
-            do {
-                try await webSocketTask.send(.string(#"{"type":"CloseStream"}"#))
-            } catch {
-                handleStreamingError(DeepgramLiveTranscriptionError.sendFailed(error))
-            }
-
-            webSocketTask.cancel(with: .normalClosure, reason: nil)
-        }
-
-        cleanup()
-    }
-
-    private func openWebSocket() async throws {
-        let request: URLRequest
-        do {
-            request = try await makeRequest(
-                sourceLanguageCode: currentSourceLanguageCode,
-                diarize: currentDiarize,
-                utterances: currentUtterances
-            )
-        } catch let error as SpeecharaBackendProxyError {
-            switch error {
-            case .authenticationRequired:
-                throw DeepgramLiveTranscriptionError.authenticationRequired
-            case .invalidRequest, .invalidBackendBaseURL:
-                throw DeepgramLiveTranscriptionError.invalidRequest
-            case .invalidResponse, .serverError:
-                throw DeepgramLiveTranscriptionError.serverError(error.localizedDescription)
-            }
-        }
-
-        let generation = connectionGeneration
-        let webSocketTask = session.webSocketTask(with: request)
-        webSocketOpenObserver?.prepare(for: webSocketTask.taskIdentifier)
-        self.webSocketTask = webSocketTask
-        webSocketTask.resume()
-
-        do {
-            try await webSocketOpenObserver?.waitForOpen(taskIdentifier: webSocketTask.taskIdentifier)
-        } catch {
-            webSocketTask.cancel(with: .goingAway, reason: nil)
-            throw DeepgramLiveTranscriptionError.connectionFailed(error.localizedDescription)
-        }
-
-        startReceiveLoop(for: webSocketTask, generation: generation)
-        startKeepAliveLoop(for: webSocketTask, generation: generation)
-    }
-
-    private func startReceiveLoop(for webSocketTask: URLSessionWebSocketTask, generation: UUID) {
-        receiveTask = Task { [weak self] in
-            await self?.receiveLoop(for: webSocketTask, generation: generation)
-        }
-    }
-
-    private func runAudioSendLoop(
-        on webSocketTask: URLSessionWebSocketTask,
-        generation: UUID
-    ) async {
-        defer {
-            audioSendLoopDidFinish(generation: generation, webSocketTask: webSocketTask)
-        }
-
-        while !Task.isCancelled {
-            guard generation == connectionGeneration,
-                  self.webSocketTask === webSocketTask,
-                  !isStopping,
-                  !didReportStreamingError,
-                  !pendingAudioChunks.isEmpty else {
-                return
-            }
-
-            let audioData = pendingAudioChunks.removeFirst()
-            inFlightAudioSendCount = 1
-            do {
-                let startedAt = Date()
-                try await webSocketTask.send(.data(audioData))
-                let elapsedMilliseconds = Date().timeIntervalSince(startedAt) * 1_000
-                if firstAudioSentAtUptimeNanoseconds == nil {
-                    firstAudioSentAtUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
-                }
-                sentAudioSampleCount += Int64(audioData.count / (MemoryLayout<Int16>.size * MixedAudioStreamMixer.transcriptionChannelCount))
-                sentChunkCount += 1
-                reconnectAttemptCount = 0
-                sendDurationTotalMilliseconds += elapsedMilliseconds
-                sendDurationSampleCount += 1
-                inFlightAudioSendCount = 0
-                audioSendDidFinish()
-                logDiagnosticsIfNeeded(reason: "send")
-            } catch is CancellationError {
-                inFlightAudioSendCount = 0
-                audioSendDidFinish()
-                return
-            } catch {
-                inFlightAudioSendCount = 0
-                audioSendDidFinish()
-                guard generation == connectionGeneration,
-                      self.webSocketTask === webSocketTask,
-                      !isStopping else {
-                    return
-                }
-                if await reconnectAfterTransientSocketFailure(
-                    error,
-                    generation: generation,
-                    failedTask: webSocketTask,
-                    cancelAudioSendLoop: false
-                ) {
-                    return
-                }
-                handleStreamingError(DeepgramLiveTranscriptionError.sendFailed(error))
-                return
-            }
-        }
-    }
-
-    private func startKeepAliveLoop(for webSocketTask: URLSessionWebSocketTask, generation: UUID) {
-        keepAliveTask = Task { [weak self] in
-            while let self, !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                await self.sendKeepAlive(on: webSocketTask, generation: generation)
-            }
-        }
-    }
-
-    private func receiveLoop(for webSocketTask: URLSessionWebSocketTask, generation: UUID) async {
-        while !Task.isCancelled {
-            do {
-                let message = try await webSocketTask.receive()
-
-                switch message {
-                case .string(let text):
-                    try await handleIncomingTextMessage(text)
-                case .data(let data):
-                    if let text = String(data: data, encoding: .utf8) {
-                        try await handleIncomingTextMessage(text)
-                    }
-                @unknown default:
-                    break
-                }
-            } catch {
-                if isStopping || Task.isCancelled {
-                    break
-                }
-
-                guard generation == connectionGeneration,
-                      self.webSocketTask === webSocketTask else {
-                    break
-                }
-
-                if await reconnectAfterTransientSocketFailure(
-                    error,
-                    generation: generation,
-                    failedTask: webSocketTask,
-                    cancelAudioSendLoop: true
-                ) {
-                    break
-                }
-
-                handleStreamingError(DeepgramLiveTranscriptionError.receiveFailed(error))
-                break
-            }
-        }
-    }
-
-    private func sendKeepAlive(on webSocketTask: URLSessionWebSocketTask, generation: UUID) async {
-        guard !isStopping,
-              generation == connectionGeneration,
-              self.webSocketTask === webSocketTask else {
-            return
-        }
-
-        do {
-            try await webSocketTask.send(.string(#"{"type":"KeepAlive"}"#))
-        } catch {
-            guard generation == connectionGeneration,
-                  self.webSocketTask === webSocketTask else {
-                return
-            }
-
-            handleStreamingError(DeepgramLiveTranscriptionError.sendFailed(error))
-        }
-    }
-
-    private func reconnectAfterTransientSocketFailure(
-        _ error: Error,
-        generation: UUID,
-        failedTask: URLSessionWebSocketTask,
-        cancelAudioSendLoop: Bool
-    ) async -> Bool {
-        guard reconnectAttemptCount < Self.reconnectDelayNanoseconds.count,
-              generation == connectionGeneration,
-              self.webSocketTask === failedTask,
-              !isStopping,
-              !didReportStreamingError else {
-            return false
-        }
-
-        keepAliveTask?.cancel()
-        keepAliveTask = nil
-        if cancelAudioSendLoop {
-            audioSendLoopTask?.cancel()
-        }
-        audioSendLoopTask = nil
-        pendingAudioChunks.removeAll()
-        failedTask.cancel(with: .goingAway, reason: nil)
-        webSocketTask = nil
-
-        while reconnectAttemptCount < Self.reconnectDelayNanoseconds.count {
-            let delay = Self.reconnectDelayNanoseconds[reconnectAttemptCount]
-            reconnectAttemptCount += 1
-            Self.logger.warning(
-                "Deepgram socket failed; reconnecting attempt=\(self.reconnectAttemptCount, privacy: .public) source=\(cancelAudioSendLoop ? "receive" : "send", privacy: .public) error=\(error.localizedDescription, privacy: .public)"
-            )
-
-            do {
-                try await Task.sleep(nanoseconds: delay)
-            } catch {
-                return true
-            }
-            guard generation == connectionGeneration,
-                  !isStopping,
-                  !didReportStreamingError else {
-                return true
-            }
-
-            webSocketTask = nil
-            do {
-                try await openWebSocket()
-                Self.logger.notice(
-                    "Deepgram websocket reconnected attempt=\(self.reconnectAttemptCount, privacy: .public)"
-                )
-                return true
-            } catch {
-                Self.logger.warning(
-                    "Deepgram reconnect attempt failed attempt=\(self.reconnectAttemptCount, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
-                )
-            }
-        }
-        return false
-    }
-
-    private func handleIncomingTextMessage(_ text: String) async throws {
-        guard let data = text.data(using: .utf8) else {
-            return
-        }
-
-        let envelope = try JSONDecoder().decode(DeepgramMessageEnvelope.self, from: data)
-
-        switch envelope.type {
-        case "Results":
-            let results = try JSONDecoder().decode(DeepgramResultsMessage.self, from: data)
-            reconnectAttemptCount = 0
-            logResultLatencyIfNeeded(results)
-            let transcript = Self.transcript(from: results)
-            guard let channel = results.channelIndex?.first,
-                  let source = LiveAudioSource(channel: channel),
-                  !transcript.isEmpty || results.speechFinal else {
-                return
-            }
-
-            let eventResult = DeepgramTranscriptResult(
-                transcript: transcript,
-                speechFinal: results.speechFinal,
-                source: source,
-                start: results.start
-            )
-
-            if results.isFinal || results.speechFinal {
-                eventHandler?(.final(eventResult))
+        case .closed(let code):
+            if code == 4408 || code == 4409 {
+                close()
+                failure(.limit(code))
+            } else if finishing {
+                close()
+            } else if sendingSince != nil {
+                // Wait for the transport verdict before deciding whether to replay.
+                disconnected = true
             } else {
-                eventHandler?(.interim(eventResult))
+                recover(.connection)
             }
-        case "Metadata", "UtteranceEnd", "SpeechStarted":
+        case .requestFailed(let error):
+            failure(.service(error.localizedDescription))
+        }
+    }
+
+    func process(_ data: Data) {
+        guard !finishing, !data.isEmpty else { return }
+        lastInput = now()
+        let packets = gate.process(data)
+        guard !packets.isEmpty else { return }
+        let bytes = packets.reduce(0) { $0 + $1.count }
+        guard pendingBytes + bytes <= 512_000 else {
+            failure(.overflow)
             return
+        }
+        var start = lastInput.addingTimeInterval(-Double(bytes) / 32_000)
+        for packet in packets {
+            pending.append(.audio(packet, start))
+            start.addTimeInterval(Double(packet.count) / 32_000)
+        }
+        pendingBytes += bytes
+        if socket == nil { open() }
+        flush()
+    }
+
+    func tick() {
+        guard !finishing, socket != nil else { return }
+        let time = now()
+        if let openingSince {
+            if time.timeIntervalSince(openingSince) >= 8 { recover(.timeout) }
+            return
+        }
+        if let sendingSince {
+            // Acceptance is unknown. Replaying here could duplicate audio.
+            if time.timeIntervalSince(sendingSince) >= 8 { failure(.timeout) }
+            return
+        }
+        if let finalizingSince, time.timeIntervalSince(finalizingSince) >= 2 {
+            self.finalizingSince = nil
+            SpeecharaDiagnostics.audio.warning("No final result for \(self.source.rawValue) after Finalize")
+            if !unfinished {
+                hasDraft = false
+                endTurn()
+            }
+        }
+        if unfinished, time.timeIntervalSince(lastInput) >= 0.8, finalizingSince == nil {
+            requestFinal()
+        } else if time.timeIntervalSince(lastSend) >= 3 {
+            pending.append(.keepAlive)
+            flush()
+        }
+    }
+
+    func disable() {
+        inputGeneration += 1
+        gate = LiveAudioGate()
+        pending.removeAll()
+        pendingBytes = 0
+        if openingSince != nil {
+            disconnect()
+        } else if unfinished || sendingSince != nil || hasDraft {
+            requestFinal()
+        }
+    }
+
+    private func requestFinal() {
+        guard socket != nil, openingSince == nil else { return }
+        if finalizingSince == nil || unfinished {
+            pending.append(.finalize)
+            flush()
+        }
+    }
+
+    private func flush() {
+        guard let socket, openingSince == nil, !disconnected,
+              sendingSince == nil, !pending.isEmpty else { return }
+        let frame = pending.removeFirst()
+        let generation = inputGeneration
+        sendingSince = now()
+        if case .finalize = frame {
+            finalizingSince = sendingSince
+            unfinished = false
+        }
+        socket.send(frame.message) { [weak self, weak socket] accepted in
+            guard let self, let socket, self.socket === socket else { return }
+            self.sent(frame, accepted: accepted, generation: generation)
+        }
+    }
+
+    private func sent(_ frame: Frame, accepted: Bool, generation: Int) {
+        sendingSince = nil
+        if accepted {
+            lastSend = now()
+            if case .audio(let data, let start) = frame {
+                timeline.append(bytes: data.count, capturedAt: start)
+                sentBytes += data.count
+                if generation == inputGeneration {
+                    pendingBytes -= data.count
+                    unfinished = gate.needsTail || hasDraft
+                }
+            }
+        } else if generation == inputGeneration, frame.bytes > 0 {
+            pending.insert(frame, at: 0)
+        }
+        if !accepted || disconnected {
+            recover(.connection)
+        } else {
+            flush()
+        }
+    }
+
+    private func recover(_ reason: LiveTranscriptionFailure) {
+        disconnect()
+        guard !finishing else { return }
+        guard !retried else { return failure(reason) }
+        retried = true
+        open()
+    }
+
+    private func disconnect() {
+        let previous = socket
+        socket = nil
+        previous?.close()
+        disconnected = false
+        openingSince = nil
+        sendingSince = nil
+        timeline = AudioTimeline()
+        lastFinal = nil
+        finalizingSince = nil
+        unfinished = false
+        hasDraft = false
+    }
+
+    func finish() {
+        guard !finishing else { return }
+        finishing = true
+        inputGeneration += 1
+        pending.removeAll()
+        pendingBytes = 0
+        if openingSince != nil || disconnected {
+            close()
+        } else {
+            requestFinal()
+        }
+        SpeecharaDiagnostics.audio.notice("STT source=\(self.source.rawValue) sentPCMBytes=\(self.sentBytes)")
+    }
+
+    func close() {
+        disconnect()
+        pending.removeAll()
+        pendingBytes = 0
+    }
+
+    private func endTurn() {
+        result(.final(.init(transcript: "", speechFinal: true, source: source, start: nil)))
+    }
+
+    private func receive(_ data: Data) throws {
+        let decoder = JSONDecoder()
+        let envelope = try decoder.decode(DeepgramMessageEnvelope.self, from: data)
+        switch envelope.type {
+        case "SpeecharaSessionEnded":
+            if let code = envelope.code, code == 4408 || code == 4409 {
+                close()
+                failure(.limit(code))
+            }
         case "Error":
-            let errorMessage = (try? JSONDecoder().decode(DeepgramErrorMessage.self, from: data))?.description
-                ?? (try? JSONDecoder().decode(DeepgramErrorMessage.self, from: data))?.message
-                ?? "Unknown transcription service error."
-            throw DeepgramLiveTranscriptionError.serverError(errorMessage)
-        default:
-            return
+            failure(.service(envelope.description ?? envelope.message ?? "Transcription service error."))
+        case "UtteranceEnd":
+            if finalizingSince != nil { return }
+            unfinished = false
+            hasDraft = false
+            endTurn()
+        case "Results":
+            let results = try decoder.decode(DeepgramResultsMessage.self, from: data)
+            retried = false
+            let transcript = Self.transcript(from: results)
+            let final = results.isFinal || results.speechFinal || results.fromFinalize == true
+            let endpoint = results.speechFinal || results.fromFinalize == true || (final && finalizingSince != nil && !unfinished)
+            if !transcript.isEmpty || endpoint { hasDraft = !final }
+            let finalized = finalizingSince != nil && endpoint
+            if endpoint {
+                finalizingSince = nil
+                unfinished = false
+            } else if !transcript.isEmpty {
+                unfinished = true
+            }
+            guard !transcript.isEmpty || endpoint else { return }
+            let value = DeepgramTranscriptResult(
+                transcript: transcript, speechFinal: endpoint, source: source,
+                start: results.start.flatMap { timeline.date(at: $0) }
+            )
+            if final {
+                defer { if finishing && finalized { close() } }
+                if let start = results.start, !transcript.isEmpty {
+                    if lastFinal?.start == start && lastFinal?.text == transcript {
+                        if endpoint { endTurn() }
+                        return
+                    }
+                    lastFinal = (start, transcript)
+                }
+                result(.final(value))
+            } else {
+                result(.interim(value))
+            }
+        default: break
         }
-    }
-
-    private func handleStreamingError(_ error: Error) {
-        guard !isStopping, !didReportStreamingError else {
-            SpeecharaDiagnostics.transcription.debug("streaming error suppressed stopping=\(self.isStopping) alreadyReported=\(self.didReportStreamingError)")
-            return
-        }
-
-        SpeecharaDiagnostics.transcription.error("streaming error error=\(error.localizedDescription) queued=\(self.enqueuedChunkCount) sent=\(self.sentChunkCount)")
-        didReportStreamingError = true
-        let errorMessage = error.localizedDescription
-        let errorHandler = errorHandler
-        cleanup(cancelWebSocket: true)
-        errorHandler?(errorMessage)
-    }
-
-    private func cleanup(cancelWebSocket: Bool = false) {
-        connectionGeneration = UUID()
-        receiveTask?.cancel()
-        keepAliveTask?.cancel()
-        audioSendLoopTask?.cancel()
-        if cancelWebSocket {
-            webSocketTask?.cancel(with: .goingAway, reason: nil)
-        }
-        receiveTask = nil
-        keepAliveTask = nil
-        audioSendLoopTask = nil
-        pendingAudioChunks.removeAll()
-        webSocketTask = nil
-        eventHandler = nil
-        errorHandler = nil
-        isStopping = false
-    }
-
-    private func resetDiagnostics() {
-        lastDiagnosticsLogDate = Date()
-        lastResultDiagnosticsLogDate = Date()
-        firstAudioSentAtUptimeNanoseconds = nil
-        sentAudioSampleCount = 0
-        enqueuedChunkCount = 0
-        sentChunkCount = 0
-        sendDurationTotalMilliseconds = 0
-        sendDurationSampleCount = 0
-        droppedAudioChunkCount = 0
-        maximumObservedPendingAudioChunks = 0
-    }
-
-    private func waitForOutstandingAudioSends() async {
-        guard inFlightAudioSendCount > 0 else {
-            return
-        }
-
-        await withCheckedContinuation { continuation in
-            audioSendsDrainedContinuation = continuation
-        }
-    }
-
-    private func audioSendDidFinish() {
-        guard inFlightAudioSendCount == 0,
-              let continuation = audioSendsDrainedContinuation else {
-            return
-        }
-
-        audioSendsDrainedContinuation = nil
-        continuation.resume()
-    }
-
-    private func audioSendLoopDidFinish(
-        generation: UUID,
-        webSocketTask finishedWebSocketTask: URLSessionWebSocketTask
-    ) {
-        guard generation == connectionGeneration,
-              webSocketTask == nil || webSocketTask === finishedWebSocketTask else {
-            return
-        }
-        audioSendLoopTask = nil
-        audioSendDidFinish()
-    }
-
-    private func logDiagnosticsIfNeeded(reason: String) {
-        let now = Date()
-        guard now.timeIntervalSince(lastDiagnosticsLogDate) >= Self.diagnosticsInterval else {
-            return
-        }
-
-        let averageSendMilliseconds = sendDurationSampleCount > 0
-            ? sendDurationTotalMilliseconds / Double(sendDurationSampleCount)
-            : 0
-        Self.logger.info(
-            "Deepgram stream diagnostics reason=\(reason, privacy: .public) enqueued=\(self.enqueuedChunkCount, privacy: .public) sent=\(self.sentChunkCount, privacy: .public) pending=\(self.pendingAudioChunks.count, privacy: .public) maxPending=\(self.maximumObservedPendingAudioChunks, privacy: .public) dropped=\(self.droppedAudioChunkCount, privacy: .public) inFlight=\(self.inFlightAudioSendCount, privacy: .public) avgSendMs=\(averageSendMilliseconds, privacy: .public)"
-        )
-
-        lastDiagnosticsLogDate = now
-        enqueuedChunkCount = 0
-        sentChunkCount = 0
-        sendDurationTotalMilliseconds = 0
-        sendDurationSampleCount = 0
-        maximumObservedPendingAudioChunks = pendingAudioChunks.count
-    }
-
-    private func logResultLatencyIfNeeded(_ results: DeepgramResultsMessage) {
-        let now = Date()
-        guard now.timeIntervalSince(lastResultDiagnosticsLogDate) >= Self.diagnosticsInterval,
-              let firstAudioSentAtUptimeNanoseconds else {
-            return
-        }
-
-        let uptimeNow = DispatchTime.now().uptimeNanoseconds
-        let wallAudioSeconds = uptimeNow >= firstAudioSentAtUptimeNanoseconds
-            ? Double(uptimeNow - firstAudioSentAtUptimeNanoseconds) / 1_000_000_000
-            : 0
-        let resultAudioEndSeconds = (results.start ?? 0) + (results.duration ?? 0)
-        let resultAgeSeconds = max(0, wallAudioSeconds - resultAudioEndSeconds)
-        let sentAudioSeconds = Double(sentAudioSampleCount) / Double(AudioChunkEncoder.targetSampleRate)
-
-        Self.logger.info(
-            "Deepgram result latency resultEndSec=\(resultAudioEndSeconds, privacy: .public) wallSec=\(wallAudioSeconds, privacy: .public) sentAudioSec=\(sentAudioSeconds, privacy: .public) resultAgeSec=\(resultAgeSeconds, privacy: .public) isFinal=\(results.isFinal, privacy: .public) speechFinal=\(results.speechFinal, privacy: .public)"
-        )
-        lastResultDiagnosticsLogDate = now
-    }
-
-    private func makeRequest(
-        sourceLanguageCode: String,
-        diarize: Bool,
-        utterances: Bool
-    ) async throws -> URLRequest {
-        try await proxyService.makeWebSocketRequest(
-            path: "/api/stt/deepgram/live",
-            queryItems: [
-                URLQueryItem(name: "model", value: "nova-3"),
-                URLQueryItem(name: "language", value: sourceLanguageCode),
-                URLQueryItem(name: "encoding", value: "linear16"),
-                URLQueryItem(name: "sample_rate", value: String(AudioChunkEncoder.targetSampleRate)),
-                URLQueryItem(name: "channels", value: String(MixedAudioStreamMixer.transcriptionChannelCount)),
-                URLQueryItem(name: "multichannel", value: "true"),
-                URLQueryItem(name: "interim_results", value: "true"),
-                URLQueryItem(name: "punctuate", value: "true"),
-                URLQueryItem(name: "smart_format", value: "true"),
-                URLQueryItem(name: "diarize", value: diarize ? "true" : "false"),
-                URLQueryItem(name: "utterances", value: utterances ? "true" : "false"),
-                URLQueryItem(name: "vad_events", value: "true"),
-                URLQueryItem(name: "endpointing", value: "500"),
-            ]
-        )
     }
 
     private static func transcript(from results: DeepgramResultsMessage) -> String {
@@ -752,29 +378,48 @@ actor DeepgramLiveTranscriptionService {
     }
 }
 
+/// Provider offsets exclude suppressed pauses and restart on reconnect.
+/// Store an anchor only at discontinuities, using capture time even for queued audio.
+private struct AudioTimeline {
+    private var anchors: [(offset: Double, time: Date)] = []
+    private var bytes = 0
+
+    mutating func append(bytes count: Int, capturedAt time: Date) {
+        let offset = Double(bytes) / 32_000
+        if let predicted = date(at: offset), abs(predicted.timeIntervalSince(time)) < 0.01 {
+            bytes += count
+            return
+        }
+        anchors.append((offset, time))
+        bytes += count
+    }
+
+    func date(at offset: Double) -> Date? {
+        guard let anchor = anchors.last(where: { $0.offset <= offset }) else { return nil }
+        return anchor.time.addingTimeInterval(offset - anchor.offset)
+    }
+}
+
 private struct DeepgramMessageEnvelope: Decodable {
     let type: String
+    let code: Int?
+    let message: String?
+    let description: String?
 }
 
 private struct DeepgramResultsMessage: Decodable {
-    let type: String
     let channel: DeepgramResultsChannel
-    let channelIndex: [Int]?
     let isFinal: Bool
     let speechFinal: Bool
+    let fromFinalize: Bool?
     let start: Double?
-    let duration: Double?
     let utterances: [DeepgramUtterance]?
 
     enum CodingKeys: String, CodingKey {
-        case type
-        case channel
-        case channelIndex = "channel_index"
+        case channel, start, utterances
         case isFinal = "is_final"
         case speechFinal = "speech_final"
-        case start
-        case duration
-        case utterances
+        case fromFinalize = "from_finalize"
     }
 }
 
@@ -788,10 +433,4 @@ private struct DeepgramTranscriptAlternative: Decodable {
 
 private struct DeepgramUtterance: Decodable {
     let transcript: String?
-}
-
-private struct DeepgramErrorMessage: Decodable {
-    let type: String?
-    let message: String?
-    let description: String?
 }

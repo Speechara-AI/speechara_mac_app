@@ -58,6 +58,9 @@ final class DeepgramLiveTranscriptionService {
     private(set) var inputGeneration = 0
     private var pending = [Frame]()
     private var pendingBytes = 0
+    private var peakPendingBytes = 0
+    private var sentAudioMessages = 0
+    private static let queueLimit = 512_000 // 16 seconds of 16 kHz mono PCM16
     private var sendingSince: Date?
     private var lastSend = Date.distantPast
     private var lastInput = Date.distantPast
@@ -153,7 +156,10 @@ final class DeepgramLiveTranscriptionService {
         let packets = gate.process(data)
         guard !packets.isEmpty else { return }
         let bytes = packets.reduce(0) { $0 + $1.count }
-        guard pendingBytes + bytes <= 512_000 else {
+        guard pendingBytes + bytes <= Self.queueLimit else {
+            SpeecharaDiagnostics.audio.error(
+                "STT overflow source=\(self.source.rawValue, privacy: .public) pendingBytes=\(self.pendingBytes) incomingBytes=\(bytes) opening=\(self.openingSince != nil) sending=\(self.sendingSince != nil)"
+            )
             failure(.overflow)
             return
         }
@@ -163,6 +169,7 @@ final class DeepgramLiveTranscriptionService {
             start.addTimeInterval(Double(packet.count) / 32_000)
         }
         pendingBytes += bytes
+        peakPendingBytes = max(peakPendingBytes, pendingBytes)
         if socket == nil { open() }
         flush()
     }
@@ -215,27 +222,55 @@ final class DeepgramLiveTranscriptionService {
         }
     }
 
+    // Send the first block immediately. If the previous send took longer than a
+    // capture interval, combine only already waiting PCM. Keep each time anchor
+    // for suppressed pauses and retry the original blocks on explicit rejection.
+    private func dequeue() -> (frames: [Frame], message: URLSessionWebSocketTask.Message) {
+        let first = pending[0]
+        guard first.bytes > 0, pending.count > 1 else {
+            pending.removeFirst()
+            return ([first], first.message)
+        }
+        // Normally up to 100 ms. During catch-up allow the same 200 ms as the gate's lead-in.
+        let budget = pendingBytes >= 32_000 ? 6_400 : 3_200
+        var bytes = first.bytes
+        var count = 1
+        while count < pending.count {
+            let next = pending[count].bytes
+            guard next > 0, bytes + next <= budget else { break }
+            bytes += next
+            count += 1
+        }
+        let frames = Array(pending.prefix(count))
+        pending.removeFirst(count)
+        guard count > 1 else { return (frames, first.message) }
+        var payload = Data(capacity: bytes)
+        for case .audio(let data, _) in frames { payload.append(data) }
+        return (frames, .data(payload))
+    }
+
     private func flush() {
         guard let socket, openingSince == nil, !disconnected,
               sendingSince == nil, !pending.isEmpty else { return }
-        let frame = pending.removeFirst()
+        let (frames, message) = dequeue()
         let generation = inputGeneration
         sendingSince = now()
-        if case .finalize = frame {
+        if case .finalize = frames[0] {
             finalizingSince = sendingSince
             unfinished = false
         }
-        socket.send(frame.message) { [weak self, weak socket] accepted in
+        socket.send(message) { [weak self, weak socket] accepted in
             guard let self, let socket, self.socket === socket else { return }
-            self.sent(frame, accepted: accepted, generation: generation)
+            self.sent(frames, accepted: accepted, generation: generation)
         }
     }
 
-    private func sent(_ frame: Frame, accepted: Bool, generation: Int) {
+    private func sent(_ frames: [Frame], accepted: Bool, generation: Int) {
         sendingSince = nil
         if accepted {
             lastSend = now()
-            if case .audio(let data, let start) = frame {
+            if frames[0].bytes > 0 { sentAudioMessages += 1 }
+            for case .audio(let data, let start) in frames {
                 timeline.append(bytes: data.count, capturedAt: start)
                 sentBytes += data.count
                 if generation == inputGeneration {
@@ -243,8 +278,8 @@ final class DeepgramLiveTranscriptionService {
                     unfinished = gate.needsTail || hasDraft
                 }
             }
-        } else if generation == inputGeneration, frame.bytes > 0 {
-            pending.insert(frame, at: 0)
+        } else if generation == inputGeneration, frames[0].bytes > 0 {
+            pending.insert(contentsOf: frames, at: 0)
         }
         if !accepted || disconnected {
             recover(.connection)
@@ -286,7 +321,9 @@ final class DeepgramLiveTranscriptionService {
         } else {
             requestFinal()
         }
-        SpeecharaDiagnostics.audio.notice("STT source=\(self.source.rawValue) sentPCMBytes=\(self.sentBytes)")
+        SpeecharaDiagnostics.audio.notice(
+            "STT source=\(self.source.rawValue, privacy: .public) sentPCMBytes=\(self.sentBytes) messages=\(self.sentAudioMessages) peakPendingBytes=\(self.peakPendingBytes)"
+        )
     }
 
     func close() {

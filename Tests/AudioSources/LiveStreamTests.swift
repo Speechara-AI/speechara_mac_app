@@ -119,6 +119,9 @@ enum LiveStreamTests {
         await pauses()
         await disableAndFinalize()
         await recovery()
+        await sustainedInput(.system)
+        await sustainedInput(.microphone)
+        await batchRecovery()
         await limits()
         await comparison()
         print("Live audio gate, mono sockets, timing, finalization, retries and meeting deadlines passed.")
@@ -349,6 +352,114 @@ enum LiveStreamTests {
         await full.drain()
         guard case .overflow = full.failures.first else { fatalError() }
         await full.stop()
+    }
+
+    // A 512-frame tap at 48 kHz produces 170/171 mono samples about every 10.7 ms.
+    // Model a send callback every 18.67 ms, never a timeout. The old sender filled
+    // its 16-second queue after ~37 seconds with ~686 kB handed to the transport.
+    private static func sustainedInput(_ source: LiveAudioSource) async {
+        let m = Meeting()
+        await m.start(source)
+        let send = source == .system ? m.system : m.mic
+        let socket = m.sockets[0]
+        socket.hold = true
+        var expected = Data()
+        var nextCompletion = 7
+        var maxBacklog = 0
+        var accepted = 0
+        let started = m.time
+        // One simulated tick is 128 samples at 48 kHz. No real sleeps or network.
+        for i in 0..<4_000 {
+            let tick = i * 4
+            if tick >= nextCompletion {
+                m.time = started.addingTimeInterval(Double(nextCompletion) / 375)
+                precondition(socket.pending != nil)
+                socket.pending?(true)
+                accepted += socket.binary.last!.count
+                nextCompletion += 7
+            }
+            m.time = started.addingTimeInterval(Double(tick) / 375)
+            let data = pcm(Int16(100 + i), (i + 1) * 512 / 3 - i * 512 / 3)
+            expected.append(data)
+            send(data)
+            await m.drain()
+            maxBacklog = max(maxBacklog, expected.count - accepted)
+            if i % 94 == 0 { m.session.tick(source) }
+            if let failure = m.failures.first {
+                fatalError("At block \(i), sent \(accepted) bytes, outstanding \(expected.count - accepted): \(failure.localizedDescription)")
+            }
+        }
+        socket.hold = false
+        socket.pending?(true)
+        precondition(socket.binary.reduce(into: Data()) { $0.append($1) } == expected)
+        precondition(maxBacklog < 3_200 && m.sockets.count == 1 && socket.controls.isEmpty)
+        socket.result("still live")
+        precondition(m.events.last?.result.transcript == "still live")
+        print("PASS \(source): \(expected.count) bytes intact, max backlog \(maxBacklog), \(socket.binary.count) sends")
+        await m.stop()
+    }
+
+    private static func batchRecovery() async {
+        let a = pcm(101, 160), b = pcm(102, 160), c = pcm(103, 160), d = pcm(104, 160)
+        for accepted in [false, true] {
+            let m = Meeting()
+            await m.start()
+            let old = m.sockets[0]
+            old.hold = true
+            m.system(a)
+            m.system(b)
+            await m.drain()
+            precondition(old.pending != nil) // first packet did not wait for a batch
+            m.time.addTimeInterval(0.5)
+            m.system(c)
+            await m.drain()
+            old.pending?(true) // b+c now in flight, with distinct capture times
+            m.system(d)
+            await m.drain()
+            old.emit(.closed(1006))
+            precondition(m.sockets.count == 1)
+            old.pending?(accepted)
+            let next = m.sockets[1]
+            next.emit(.opened)
+            precondition(old.binary == (accepted ? [a, b + c] : [a]))
+            precondition(next.binary == (accepted ? [d] : [b + c + d]))
+            precondition(next.query == old.query && m.failures.isEmpty)
+            if !accepted {
+                next.result("after gap", start: 0.01)
+                precondition(m.events.last?.result.start == m.time.addingTimeInterval(-0.01))
+            }
+            await m.stop()
+        }
+
+        let m = Meeting()
+        await m.start()
+        let system = m.sockets[0]
+        for _ in 0..<150 { m.mic(a) }
+        m.system(d)
+        await m.drain()
+        let mic = m.sockets[1]
+        precondition(system.binary == [d] && mic.binary.isEmpty)
+        mic.emit(.opened)
+        precondition(mic.binary.first?.count == 6_400 && mic.binary.last?.count == 3_200)
+        precondition(mic.binary.reduce(into: Data()) { $0.append($1) } == pcm(101, 160 * 150))
+        mic.hold = true
+        m.mic(a)
+        m.mic(b)
+        m.mic(c)
+        await m.drain()
+        mic.pending?(true)
+        m.mic(d)
+        await m.drain()
+        _ = m.session.input(.microphone, enabled: false)
+        m.mic = m.session.input(.microphone, enabled: true)!
+        m.mic(a)
+        await m.drain()
+        mic.hold = false
+        mic.pending?(true)
+        precondition(mic.binary.suffix(3) == [a, b + c, a] && mic.controls == [finalize])
+        precondition(m.failures.isEmpty && m.sockets.count == 2)
+        await m.stop()
+        print("PASS batch acceptance/rejection, gap timing, independent catch-up, disable and restart")
     }
 
     private static func limits() async {

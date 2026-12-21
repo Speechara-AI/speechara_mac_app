@@ -31,9 +31,16 @@ Send just the system channel before mixing, through a Speechara backend relay. K
 
 These are provider estimates checked on 2026-12-18, excluding infrastructure and any separate caption pipeline. Compare translated text quality, lag, actual billed input/output time and speaker transitions on the same consented recording. For a second test, use provider transcripts instead of running two translation pipelines. Avoid a separate cloning pipeline until it demonstrates a benefit. Persistent custom voices would need explicit speaker enrollment and consent.
 
+## Microphone attribution
+
+During live transcription, a microphone result can appear as **Me** only when its time range overlaps speech detected on the selected input. The preview uses Core Audio voice activity detection when available. Otherwise it classifies half-second windows locally with Sound Analysis. The detector recognizes speech from anyone within microphone range. The input meter and optional recording remain independent of this check.
+
+To verify with headphones, leave the microphone enabled while listening to a remote speaker in silence. Check that only the remote transcript appears. Speak a short reply and check that it appears once as **Me**. Switch the microphone off and back on, then repeat.
+
 ## Checks
 
 - `Scripts/test_voice.sh` exercises the playback queue with a fake output and controlled time.
+- `Scripts/test_voice.sh Detection` checks the fallback classifier with generated background noise and synthesized Russian and English speech without opening the microphone.
 - `Scripts/test_voice.sh Mix` checks level changes, stereo balance, ramp timing, bypass and output failure without accessing other apps.
 - `Scripts/test_voice.sh Monitor` uses an isolated, silent process tap to test pauses, a stopped engine and recovery on macOS 14.2 or newer.
 - `Scripts/test_voice.sh Playback` checks Core Audio process resolution and real English and Russian speech with a muted test mixer. It needs the voices and a working output device. It does not capture a meeting.

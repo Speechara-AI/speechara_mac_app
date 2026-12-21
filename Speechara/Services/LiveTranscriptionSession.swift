@@ -8,9 +8,9 @@ struct LiveAudioGate {
     private var tail = 0
     var needsTail: Bool { tail > 0 }
 
-    mutating func process(_ pcm: Data) -> [Data] {
+    mutating func process(_ pcm: Data, speech: Bool? = nil) -> [Data] {
         guard !pcm.isEmpty else { return [] }
-        if Self.hasSignal(pcm) {
+        if speech ?? Self.hasSignal(pcm) {
             tail = 12_800
             defer { lead = Data() }
             return lead.isEmpty ? [pcm] : [lead, pcm]
@@ -156,16 +156,27 @@ final class LiveTranscriptionSession {
 
     /// A disabled input invalidates callbacks already queued by the capture device.
     func input(_ source: LiveAudioSource, enabled: Bool) -> (@Sendable (Data) -> Void)? {
+        guard let receive = receiver(source, enabled: enabled) else { return nil }
+        return { data in receive(data, nil, nil) }
+    }
+
+    func microphoneInput(enabled: Bool) -> (@Sendable (Data, Bool, Date) -> Void)? {
+        guard let receive = receiver(.microphone, enabled: enabled) else { return nil }
+        streams[.microphone]?.requireMicrophoneVoiceActivity()
+        return { data, speech, captured in receive(data, speech, captured) }
+    }
+
+    private func receiver(_ source: LiveAudioSource, enabled: Bool) -> (@Sendable (Data, Bool?, Date?) -> Void)? {
         guard let stream = streams[source], !stopping else { return nil }
         guard enabled else {
             stream.disable()
             return nil
         }
         let generation = stream.inputGeneration
-        return { [weak self, weak stream] data in
+        return { [weak self, weak stream] data, speech, captured in
             DispatchQueue.main.async {
                 guard let self, let stream, generation == stream.inputGeneration, self.active() else { return }
-                stream.process(data)
+                stream.process(data, speech: speech, captured: captured)
             }
         }
     }

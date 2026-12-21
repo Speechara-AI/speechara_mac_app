@@ -4,6 +4,9 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/speechara-voice.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 sources=(Speechara/Services/{SystemAudioCaptureService,OriginalAudioMix}.swift "Tests/SpokenTranslation/${1:-Queue}.swift")
+if [[ ${1:-} == Detection ]]; then
+    sources+=(Speechara/Services/MicrophoneCaptureService.swift)
+fi
 if [[ ${1:-} == Monitor ]]; then
     # Fail closed if the production tap or mixer setup changes. Only tap our silent test process.
     sed 's/excludingProcesses: \[ownID\]/processes: [ownID]/' "${sources[0]}" > "$tmp/Capture.swift"

@@ -24,20 +24,20 @@ struct DeepgramTranscriptResult: Sendable {
 @MainActor
 final class DeepgramLiveTranscriptionService {
     private enum Frame {
-        case audio(Data, Date)
+        case audio(Data, Date, Bool?)
         case keepAlive
         case finalize
 
         var message: URLSessionWebSocketTask.Message {
             switch self {
-            case .audio(let data, _): return .data(data)
+            case .audio(let data, _, _): return .data(data)
             case .keepAlive: return .string(#"{"type":"KeepAlive"}"#)
             case .finalize: return .string(#"{"type":"Finalize"}"#)
             }
         }
 
         var bytes: Int {
-            if case .audio(let data, _) = self { return data.count }
+            if case .audio(let data, _, _) = self { return data.count }
             return 0
         }
     }
@@ -74,6 +74,9 @@ final class DeepgramLiveTranscriptionService {
     private var finalizingSince: Date?
     private var sentBytes = 0
     private var timeline = AudioTimeline()
+    private var voiceGeneration: Int?
+    private var requiresVoiceActivity: Bool { voiceGeneration != nil }
+
     private var lastFinal: (start: Double, text: String)?
     var closed: Bool { socket == nil }
 
@@ -108,6 +111,11 @@ final class DeepgramLiveTranscriptionService {
             URLQueryItem(name: "vad_events", value: "true"),
             URLQueryItem(name: "endpointing", value: "500"),
         ]
+    }
+
+    func requireMicrophoneVoiceActivity() {
+        if voiceGeneration != inputGeneration { timeline.clearSpeech() }
+        voiceGeneration = inputGeneration
     }
 
     func open() {
@@ -155,11 +163,11 @@ final class DeepgramLiveTranscriptionService {
         }
     }
 
-    func process(_ data: Data) {
+    func process(_ data: Data, speech: Bool? = nil, captured: Date? = nil) {
         guard !finishing, !data.isEmpty else { return }
         lastInput = now()
         inputBytes += data.count
-        let packets = gate.process(data)
+        let packets = gate.process(data, speech: requiresVoiceActivity ? (speech ?? false) : nil)
         guard !packets.isEmpty else { return }
         let bytes = packets.reduce(0) { $0 + $1.count }
         guard pendingBytes + bytes <= Self.queueLimit else {
@@ -169,9 +177,10 @@ final class DeepgramLiveTranscriptionService {
             failure(.overflow)
             return
         }
-        var start = lastInput.addingTimeInterval(-Double(bytes) / 32_000)
-        for packet in packets {
-            pending.append(.audio(packet, start))
+        var start = (captured ?? lastInput).addingTimeInterval(-Double(bytes) / 32_000)
+        for (index, packet) in packets.enumerated() {
+            let voiced = speech.map { $0 && index == packets.count - 1 }
+            pending.append(.audio(packet, start, voiced))
             start.addTimeInterval(Double(packet.count) / 32_000)
         }
         pendingBytes += bytes
@@ -257,7 +266,7 @@ final class DeepgramLiveTranscriptionService {
         pending.removeFirst(count)
         guard count > 1 else { return (frames, first.message) }
         var payload = Data(capacity: bytes)
-        for case .audio(let data, _) in frames { payload.append(data) }
+        for case .audio(let data, _, _) in frames { payload.append(data) }
         return (frames, .data(payload))
     }
 
@@ -282,8 +291,8 @@ final class DeepgramLiveTranscriptionService {
         if accepted {
             lastSend = now()
             if frames[0].bytes > 0 { sentAudioMessages += 1 }
-            for case .audio(let data, let start) in frames {
-                timeline.append(bytes: data.count, capturedAt: start)
+            for case .audio(let data, let start, let voiced) in frames {
+                timeline.append(bytes: data.count, capturedAt: start, voiced: generation == voiceGeneration && voiced == true)
                 sentBytes += data.count
                 if generation == inputGeneration {
                     pendingBytes -= data.count
@@ -367,7 +376,12 @@ final class DeepgramLiveTranscriptionService {
         case "Results":
             let results = try decoder.decode(DeepgramResultsMessage.self, from: data)
             retried = false
-            let transcript = Self.transcript(from: results)
+            let words = results.channel.alternatives.first?.words
+            let start = words?.first?.start ?? results.start
+            let end = words?.last?.end ?? results.duration.flatMap { duration in results.start.map { $0 + duration } }
+            // A result for pre-roll or a quiet tail alone is not evidence of local speech.
+            let confirmed = !requiresVoiceActivity || timeline.hasSpeech(from: start, to: end)
+            let transcript = confirmed ? Self.transcript(from: results) : ""
             let final = results.isFinal || results.speechFinal || results.fromFinalize == true
             let endpoint = results.speechFinal || results.fromFinalize == true || (final && finalizingSince != nil && !unfinished)
             if !transcript.isEmpty || endpoint { hasDraft = !final }
@@ -443,8 +457,30 @@ final class DeepgramLiveTranscriptionService {
 private struct AudioTimeline {
     private var anchors: [(offset: Double, time: Date)] = []
     private var bytes = 0
+    private var speech = [Range<Int>]()
 
-    mutating func append(bytes count: Int, capturedAt time: Date) {
+    mutating func clearSpeech() { speech.removeAll() }
+
+    func hasSpeech(from start: Double?, to end: Double?) -> Bool {
+        guard let start else { return false }
+        let lower = start * 32_000
+        let upper = (end ?? start) * 32_000
+        return speech.reversed().contains { interval in
+            let first = Double(interval.lowerBound)
+            let last = Double(interval.upperBound)
+            if upper <= lower { return lower >= first - 6_400 && lower < last }
+            return first < upper && last > lower
+        }
+    }
+
+    mutating func append(bytes count: Int, capturedAt time: Date, voiced: Bool) {
+        if voiced {
+            if let last = speech.last, last.upperBound == bytes {
+                speech[speech.count - 1] = last.lowerBound..<(bytes + count)
+            } else {
+                speech.append(bytes..<(bytes + count))
+            }
+        }
         let offset = Double(bytes) / 32_000
         if let predicted = date(at: offset), abs(predicted.timeIntervalSince(time)) < 0.01 {
             bytes += count

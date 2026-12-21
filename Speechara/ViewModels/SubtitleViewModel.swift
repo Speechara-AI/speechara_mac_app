@@ -1046,7 +1046,7 @@ final class SubtitleViewModel: ObservableObject {
             let shouldKeepTesting = isMicrophoneTesting
 
             microphoneCaptureService.setLiveAudioDataHandler(nil)
-            _ = transcription?.input(.microphone, enabled: false)
+            _ = transcription?.microphoneInput(enabled: false)
             await mixedAudioStreamMixer.setMicrophoneEnabled(false)
             microphoneCaptureService.stopCapture()
             isMicrophoneCaptureActive = false
@@ -1801,17 +1801,16 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func updateMicrophoneLiveHandler() {
-        let send = transcription?.input(.microphone, enabled: isMicrophoneListening && !isMicrophoneTesting)
+        let send = transcription?.microphoneInput(enabled: isMicrophoneListening && !isMicrophoneTesting)
         guard isMicrophoneListening else {
             microphoneCaptureService.setLiveAudioDataHandler(nil)
             return
         }
-        microphoneCaptureService.setLiveAudioDataHandler { [mixedAudioStreamMixer] audioData in
-            send?(audioData)
+        microphoneCaptureService.setLiveAudioDataHandler({ [mixedAudioStreamMixer] audioData in
             Task {
                 await mixedAudioStreamMixer.appendMicrophoneAudio(audioData)
             }
-        }
+        }, speech: send)
     }
 
     private func configureMixedAudioOutput() async {

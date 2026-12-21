@@ -117,6 +117,7 @@ enum LiveStreamTests {
         gate()
         await isolation()
         await silentMicrophone()
+        await microphoneVoiceRequired()
         await pauses()
         await disableAndFinalize()
         await recovery()
@@ -195,6 +196,67 @@ enum LiveStreamTests {
         m.advance(1)
         precondition(mic.controls == [keepAlive] && remote.controls.last != keepAlive)
         await m.stop()
+    }
+
+    private static func microphoneVoiceRequired() async {
+        let m = Meeting()
+        await m.start()
+        let input = m.session.microphoneInput(enabled: true)!
+        let system = m.sockets[0]
+        // External input measured about -48 dBFS while the listener was silent.
+        var seed: UInt32 = 42
+        let noise = (0..<1600).map { _ -> Int16 in
+            seed = 1664525 &* seed &+ 1013904223
+            return Int16(seed % 451) - 225
+        }.withUnsafeBytes { Data($0) }
+        var old = LiveAudioGate()
+        precondition(!old.process(noise).isEmpty)
+        let quiet = (0..<1600).map { i -> Int16 in
+            let phase = Double.pi * Double(i) / 40
+            return Int16(24 * sin(phase) + 12 * sin(4 * phase) + 8 * sin(9 * phase))
+        }.withUnsafeBytes { Data($0) }
+        for _ in 0..<100 {
+            input(noise, false, m.time)
+            m.system(pcm(300))
+        }
+        await m.drain()
+        precondition(m.sockets.count == 1 && system.binary.count == 100)
+        system.result("remote only")
+        precondition(m.events.map(\.result.source) == [.system])
+        input(quiet, true, m.time)
+        await m.drain()
+        let mic = m.sockets[1]
+        mic.emit(.opened)
+        precondition(mic.binary == [noise + noise, quiet])
+        for _ in 0..<20 { input(noise, false, m.time) }
+        await m.drain()
+        precondition(mic.binary.count == 10)
+        func result(_ word: String, _ start: Double, _ duration: Double) {
+            mic.text("""
+            {"type":"Results","start":\(start),"duration":\(duration),"is_final":true,"speech_final":true,
+             "channel":{"alternatives":[{"transcript":"\(word)"}]}}
+            """)
+        }
+        result("pre-roll noise", 0.0, 0.15)
+        result("quiet answer", 0.19, 0.2)
+        result("tail noise", 0.5, 0.1)
+        let local = m.events.map(\.result).filter { $0.source == .microphone && !$0.transcript.isEmpty }
+        precondition(local.map(\.transcript) == ["quiet answer"])
+        _ = m.session.microphoneInput(enabled: false)
+        let resumed = m.session.microphoneInput(enabled: true)!
+        input(quiet, true, m.time)
+        resumed(noise, false, m.time)
+        await m.drain()
+        precondition(mic.binary.count == 10)
+        resumed(quiet, true, m.time)
+        await m.drain()
+        precondition(mic.binary.suffix(2) == [noise, quiet])
+        result("stale reply", 0.2, 0.1)
+        result("new answer", 1.2, 0.1)
+        let spoken = m.events.map(\.result).filter { $0.source == .microphone && !$0.transcript.isEmpty }
+        precondition(spoken.map(\.transcript) == ["quiet answer", "new answer"])
+        await m.stop()
+        print("PASS no microphone stream for -48 dBFS background, confirmed quiet voice, tail and re-enable")
     }
 
     private static func silentMicrophone() async {

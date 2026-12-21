@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import SoundAnalysis
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -12,6 +13,7 @@ enum MicrophoneCaptureError: LocalizedError {
     case alreadyCapturing
     case permissionDenied
     case inputUnavailable
+    case speechDetectionUnavailable
     case selectedDeviceUnavailable
     case startFailed(Error)
 
@@ -21,6 +23,8 @@ enum MicrophoneCaptureError: LocalizedError {
             return "Microphone capture is already running."
         case .permissionDenied:
             return "Microphone permission was not granted."
+        case .speechDetectionUnavailable:
+            return "Microphone speech detection stopped. Re-enable the microphone or select another input."
         case .inputUnavailable:
             return "The app could not access the selected microphone input."
         case .selectedDeviceUnavailable:
@@ -39,9 +43,12 @@ final class MicrophoneCaptureService: @unchecked Sendable {
     private var audioUnit: AudioUnit?
     private var captureFormat: AVAudioFormat?
     private var liveAudioDataHandler: (@Sendable (Data) -> Void)?
+    private var speechHandler: (@Sendable (Data, Bool, Date) -> Void)?
     private var errorHandler: (@Sendable (String) -> Void)?
     private var levelHandler: (@Sendable (Double) -> Void)?
     private var encoder = AudioChunkEncoder()
+    private var activity: DeviceVoiceActivity?
+    private var fallback: MicrophoneSpeechClassifier?
 
     static func availableDevices() -> [MicrophoneInputDevice] {
         allInputDevices().map { device in
@@ -57,9 +64,12 @@ final class MicrophoneCaptureService: @unchecked Sendable {
         return (try? deviceUID(for: deviceID)) ?? availableDevices().first?.id
     }
 
-    func setLiveAudioDataHandler(_ handler: (@Sendable (Data) -> Void)?) {
+    func setLiveAudioDataHandler(_ handler: (@Sendable (Data) -> Void)?,
+                                 speech: (@Sendable (Data, Bool, Date) -> Void)? = nil) {
         captureQueue.sync {
             liveAudioDataHandler = handler
+            speechHandler = speech
+            fallback = nil
         }
     }
 
@@ -115,6 +125,8 @@ final class MicrophoneCaptureService: @unchecked Sendable {
                 guard startStatus == noErr else {
                     throw Self.makeOSStatusError(startStatus, description: "The selected microphone could not start.")
                 }
+                activity = DeviceVoiceActivity(device: selectedAudioDeviceID)
+                fallback = nil
             } catch {
                 teardownAudioUnit()
                 throw MicrophoneCaptureError.startFailed(error)
@@ -222,6 +234,21 @@ final class MicrophoneCaptureService: @unchecked Sendable {
             }
 
             liveAudioDataHandler?(encodedAudio)
+            guard let speechHandler else { return }
+            if fallback == nil, let speech = activity?.state(at: ProcessInfo.processInfo.systemUptime) {
+                speechHandler(encodedAudio, speech, Date())
+            } else {
+                do {
+                    if fallback == nil {
+                        fallback = try MicrophoneSpeechClassifier(format: captureFormat, queue: captureQueue, onAudio: speechHandler)
+                    }
+                    try fallback?.process(pcmBuffer, encoded: encodedAudio)
+                } catch {
+                    self.speechHandler = nil
+                    fallback = nil
+                    reportError(MicrophoneCaptureError.speechDetectionUnavailable.localizedDescription)
+                }
+            }
         } catch {
             reportError(error.localizedDescription)
         }
@@ -232,6 +259,8 @@ final class MicrophoneCaptureService: @unchecked Sendable {
     }
 
     private func teardownAudioUnit() {
+        activity = nil
+        fallback = nil
         if let audioUnit {
             AudioOutputUnitStop(audioUnit)
             AudioUnitUninitialize(audioUnit)
@@ -598,5 +627,107 @@ final class MicrophoneCaptureService: @unchecked Sendable {
             code: Int(status),
             userInfo: [NSLocalizedDescriptionKey: "\(description) OSStatus: \(status)"]
         )
+    }
+}
+
+// Used only on the capture queue, never in the HAL render callback.
+private final class DeviceVoiceActivity {
+    private let device: AudioDeviceID
+    private let changedEnable: Bool
+    private var nextRead: TimeInterval = 0
+    private var nextCheck: TimeInterval = 0
+    private var active = false
+
+    init?(device: AudioDeviceID) {
+        let enable = kAudioDevicePropertyVoiceActivityDetectionEnable
+        guard let enabled = Self.read(enable, device),
+              Self.read(kAudioDevicePropertyVoiceActivityDetectionState, device) != nil else { return nil }
+        self.device = device
+        changedEnable = !enabled
+        if !enabled && !Self.setEnabled(true, device) { return nil }
+    }
+
+    func state(at time: TimeInterval) -> Bool? {
+        guard time >= nextRead else { return active }
+        if time >= nextCheck {
+            guard Self.read(kAudioDevicePropertyVoiceActivityDetectionEnable, device) == true else { return nil }
+            nextCheck = time + 1
+        }
+        guard let state = Self.read(kAudioDevicePropertyVoiceActivityDetectionState, device) else { return nil }
+        active = state
+        nextRead = time + 0.02
+        return state
+    }
+
+    deinit {
+        if changedEnable { _ = Self.setEnabled(false, device) }
+    }
+
+    private static func read(_ selector: AudioObjectPropertySelector, _ device: AudioDeviceID) -> Bool? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeInput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout.size(ofValue: value))
+        guard AudioObjectHasProperty(device, &address),
+              AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return nil }
+        return value != 0
+    }
+
+    private static func setEnabled(_ enabled: Bool, _ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVoiceActivityDetectionEnable,
+                                                 mScope: kAudioObjectPropertyScopeInput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = enabled ? 1 : 0
+        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout.size(ofValue: value)), &value) == noErr
+    }
+}
+
+/// Fallback for inputs with no usable Core Audio VAD. Classify on-device
+/// and release only the frames covered by each verdict, in capture order.
+final class MicrophoneSpeechClassifier: NSObject, SNResultsObserving {
+    private let analyzer: SNAudioStreamAnalyzer
+    private let queue: DispatchQueue
+    private let rate: Double
+    private let onAudio: @Sendable (Data, Bool, Date) -> Void
+    private var position: AVAudioFramePosition = 0
+    private var pending = [(start: AVAudioFramePosition, audio: Data, captured: Date)]()
+    private var failed = false
+
+    init(format: AVAudioFormat, queue: DispatchQueue, onAudio: @escaping @Sendable (Data, Bool, Date) -> Void) throws {
+        self.queue = queue
+        self.onAudio = onAudio
+        rate = format.sampleRate
+        analyzer = SNAudioStreamAnalyzer(format: format)
+        super.init()
+        let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
+        request.windowDuration = CMTime(seconds: 0.5, preferredTimescale: 16_000)
+        request.overlapFactor = 0
+        try analyzer.add(request, withObserver: self)
+    }
+
+    func process(_ buffer: AVAudioPCMBuffer, encoded: Data) throws {
+        // Bound a missing callback. A failed detector must not label background as speech.
+        if failed || Double(position - (pending.first?.start ?? position)) > rate * 2 {
+            throw MicrophoneCaptureError.speechDetectionUnavailable
+        }
+        pending.append((position, encoded, Date()))
+        analyzer.analyze(buffer, atAudioFramePosition: position)
+        position += AVAudioFramePosition(buffer.frameLength)
+    }
+
+    func request(_ request: SNRequest, didProduce result: SNResult) {
+        guard let result = result as? SNClassificationResult else { return }
+        let speech = result.classifications.first?.identifier == "speech"
+        let end = result.timeRange.end.seconds * rate
+        queue.async { [weak self] in
+            guard let self, !self.failed else { return }
+            let batch = self.pending.prefix { Double($0.start) < end }
+            self.pending.removeFirst(batch.count)
+            for frame in batch { self.onAudio(frame.audio, speech, frame.captured) }
+        }
+    }
+
+    func request(_ request: SNRequest, didFailWithError error: Error) {
+        queue.async { [weak self] in self?.failed = true }
     }
 }

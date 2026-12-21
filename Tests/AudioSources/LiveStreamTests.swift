@@ -116,6 +116,7 @@ enum LiveStreamTests {
     static func run() async {
         gate()
         await isolation()
+        await silentMicrophone()
         await pauses()
         await disableAndFinalize()
         await recovery()
@@ -194,6 +195,37 @@ enum LiveStreamTests {
         m.advance(1)
         precondition(mic.controls == [keepAlive] && remote.controls.last != keepAlive)
         await m.stop()
+    }
+
+    private static func silentMicrophone() async {
+        let m = Meeting()
+        await m.start()
+        let remote = m.sockets[0]
+        for _ in 0..<30 {
+            m.time.addTimeInterval(0.1)
+            m.system(pcm(300))
+            m.mic(pcm(0))
+            await m.drain()
+        }
+        let start = m.time.addingTimeInterval(-3)
+        remote.text("""
+        {"type":"Results","start":0,"duration":3,"is_final":true,"speech_final":true,
+         "channel":{"alternatives":[{"transcript":"Can you hear me?",
+         "words":[{"start":0.25,"end":0.6},{"start":2.2,"end":2.5}]}]}}
+        """)
+        precondition(m.sockets.count == 1 && m.events.count == 1 && m.events[0].result.source == .system)
+        let range = m.events[0].result.speechRange!
+        precondition(abs(range.lowerBound.timeIntervalSince(start) - 0.25) < 0.001)
+        precondition(abs(range.upperBound.timeIntervalSince(start) - 2.5) < 0.001)
+        remote.text("""
+        {"type":"Results","start":1,"duration":1,"is_final":true,"speech_final":true,
+         "channel":{"alternatives":[{"transcript":"Again"}]}}
+        """)
+        let fallback = m.events.last!.result.speechRange!
+        precondition(abs(fallback.upperBound.timeIntervalSince(fallback.lowerBound) - 1) < 0.001)
+        precondition(m.failures.isEmpty)
+        await m.stop()
+        print("PASS silent mic, system-only socket, speech timestamps and duration fallback")
     }
 
     private static func pauses() async {

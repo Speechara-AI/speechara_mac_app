@@ -15,7 +15,7 @@ private actor CapturedChunks {
 
 @main
 struct AudioSourcesTests {
-    static func main() async {
+    static func main() async throws {
         precondition(LiveAudioSource(channel: 0) == .system)
         precondition(LiveAudioSource(channel: 1) == .microphone)
         precondition(LiveAudioSource(channel: 2) == nil)
@@ -46,6 +46,7 @@ struct AudioSourcesTests {
         check(chunks[2], system: 0, microphone: -2_700)
         print("Stereo attribution and mono recording passed for overlap, microphone off, and microphone only.")
         await LiveStreamTests.run()
+        try await MicrophoneDetectionTests.run()
     }
 
     private static func samples(_ value: Int16) -> Data {

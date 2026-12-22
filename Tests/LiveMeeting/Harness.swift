@@ -2,7 +2,81 @@
 // Appended to SubtitleViewModel.swift by test_live_meeting.sh to exercise
 // private event handlers without starting capture, authentication or a call.
 extension SubtitleViewModel {
+    // Transcribed twice with an open mic and a silent listener.
+    // No meeting audio or account data is used. The two sockets can finish in either order.
+    private static func checkEcho() {
+        let suite = "ai.speechara.echo.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let start = Date(timeIntervalSinceReferenceDate: 900)
+        for micFirst in [false, true] {
+            let model = SubtitleViewModel(defaults: defaults)
+            model.clearSubtitles()
+            defer { model.meetingHistoryAutosaveTask?.cancel() }
+            func event(_ source: LiveAudioSource, _ text: String, _ seconds: Double, draft: Bool = false) {
+                let result = DeepgramTranscriptResult(transcript: text, speechFinal: !draft,
+                    source: source, start: start.addingTimeInterval(seconds))
+                model.applyDeepgramEvent(draft ? .interim(result) : .final(result))
+            }
+            let system = "For now, it's this condition part."
+            let local = "The... For now, it's this condition part."
+            var lateID: UUID?
+            if micFirst {
+                event(.microphone, local, 0.1)
+                lateID = model.transcriptEntries.first!.id
+                model.applyTranslationEvent(.completed(lateID!, "Повтор"))
+            }
+            event(.system, system, 0)
+            if !micFirst { event(.microphone, local, 0.1) }
+            if let lateID { model.applyTranslationEvent(.completed(lateID, "Опоздавший перевод")) }
+            precondition(model.transcriptEntries.map(\.source) == [.system], "echo was labelled Me")
+            precondition(model.translationEntries.isEmpty && model.meetingHistoryTranscriptBlocks().count == 1)
+            precondition(model.transcriptForAnswerAssist() == "[REMOTE] " + system)
+            event(.system, "Which is evaluated, like, the most... The time for it.", 2)
+            event(.microphone, "Which is evaluated, like the most", 2.2)
+            event(.microphone, "the time for it. And, I would like to", 2.6, draft: true)
+            event(.system, "And, yeah, I would like to", 3, draft: true)
+            precondition(model.liveTranscriptEntries.map(\.source) == [.system])
+            event(.microphone, "the time for it. And, I would like to", 2.6)
+            event(.system, "And, yeah, I would like to", 3)
+            precondition(model.transcriptEntries.map(\.source) == [.system, .system, .system])
+            event(.system, "Yes", 5)
+            event(.microphone, "Yes", 5.05)
+            event(.microphone, "For now, it's this condition part.", 8)
+            event(.system, "Let us make the change", 10)
+            event(.microphone, "Let us make the change tomorrow", 10.1)
+            event(.system, "Please check the second column.", 12, draft: true)
+            event(.microphone, "Please check the second column.", 12.1, draft: true)
+            precondition(model.liveTranscriptEntries.map(\.source) == [.system])
+            event(.system, "Please check the third column.", 12)
+            event(.microphone, "Please check the second column.", 12.1)
+            let mine = model.transcriptEntries.filter { $0.source == .microphone }
+            precondition(mine.map(\.text) == ["Yes", system, "Let us make the change tomorrow", "Please check the second column."])
+            event(.system, "We should not approve this change.", 14)
+            event(.microphone, "We should approve this change.", 14.1)
+            event(.microphone, "No... We should not approve this change.", 14.2)
+            precondition(model.transcriptEntries.suffix(2).allSatisfy { $0.isMicrophone })
+            let phrase = "This is the last question"
+            let at = start.addingTimeInterval(18)
+            func timed(_ source: LiveAudioSource, from: Double, to: Double) {
+                let range = at.addingTimeInterval(from)...at.addingTimeInterval(to)
+                model.applyDeepgramEvent(.final(.init(transcript: phrase, speechFinal: true,
+                    source: source, start: range.lowerBound, speechRange: range)))
+            }
+            timed(.system, from: 0, to: 2.5)
+            timed(.microphone, from: 1, to: 2.7)
+            precondition(model.transcriptEntries.last?.source == .system)
+            timed(.microphone, from: 2.6, to: 3.1)
+            precondition(model.transcriptEntries.last?.source == .microphone)
+            model.streamingSessionGeneration = UUID()
+            timed(.microphone, from: 0, to: 2.5)
+            precondition(model.transcriptEntries.filter { $0.isMicrophone && $0.text == phrase }.count == 2)
+            print("PASS echo, split phrases, mixed speech, late translation, corrections, repeats. Mic first: \(micFirst)")
+        }
+    }
+
     static func checkLiveMeeting() {
+        checkEcho()
         let suite = "ai.speechara.tests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

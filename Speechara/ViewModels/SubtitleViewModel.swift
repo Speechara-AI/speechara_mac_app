@@ -66,6 +66,51 @@ struct DialogueEntry: Identifiable, Equatable {
     }
 }
 
+private enum CrossChannelTranscript {
+    // Never skip an arbitrary difference: "we can" and "we can not" disagree.
+    private static let hesitations: Set<Substring> = ["uh", "um", "erm", "yeah", "эм", "мм"]
+
+    static func isDuplicate(_ microphone: String, of system: String) -> Bool {
+        let local = words(microphone)
+        guard local.count >= 4 else { return false }
+        let remote = words(system)
+        if contains(local[...], in: remote) { return true }
+
+        // Recognition can start with a clipped article or hesitation ("The...").
+        // Don't treat a distinct answer such as "No..." as a false start.
+        guard local.count > 4,
+              let fragment = microphone.split(whereSeparator: { $0.isWhitespace }).first,
+              fragment.hasSuffix("...") || fragment.hasSuffix("…"),
+              hesitations.contains(local[0]) || ["a", "an", "the"].contains(local[0]) else { return false }
+        return contains(local.dropFirst(), in: remote)
+    }
+
+    private static func contains(_ phrase: ArraySlice<Substring>, in remote: [Substring]) -> Bool {
+        guard remote.count >= phrase.count else { return false }
+        search: for start in remote.indices where remote[start] == phrase.first {
+            var index = start
+            var skippedHesitation = false
+            for word in phrase {
+                if !skippedHesitation, index < remote.count, remote[index] != word,
+                   hesitations.contains(remote[index]) {
+                    index += 1
+                    skippedHesitation = true
+                }
+                guard index < remote.count, remote[index] == word else { continue search }
+                index += 1
+            }
+            return true
+        }
+        return false
+    }
+
+    private static func words(_ text: String) -> [Substring] {
+        text.lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .split { !$0.isLetter && !$0.isNumber && $0 != "'" }
+    }
+}
+
 private struct SessionTurn: Identifiable, Equatable {
     let id: UUID
     var source: LiveAudioSource?
@@ -75,6 +120,8 @@ private struct SessionTurn: Identifiable, Equatable {
     var translationText: String
     var timestamp: Date
     var isClosed: Bool
+    var captureGeneration: UUID?
+    var speechRange: ClosedRange<Date>?
 
     init(
         id: UUID = UUID(),
@@ -896,7 +943,7 @@ final class SubtitleViewModel: ObservableObject {
             let shouldKeepTesting = isMicrophoneTesting
 
             microphoneCaptureService.setLiveAudioDataHandler(nil)
-            _ = transcription?.input(.microphone, enabled: false)
+            _ = transcription?.microphoneInput(enabled: false)
             await mixedAudioStreamMixer.setMicrophoneEnabled(false)
             microphoneCaptureService.stopCapture()
             isMicrophoneCaptureActive = false
@@ -1651,17 +1698,16 @@ final class SubtitleViewModel: ObservableObject {
     }
 
     private func updateMicrophoneLiveHandler() {
-        let send = transcription?.input(.microphone, enabled: isMicrophoneListening && !isMicrophoneTesting)
+        let send = transcription?.microphoneInput(enabled: isMicrophoneListening && !isMicrophoneTesting)
         guard isMicrophoneListening else {
             microphoneCaptureService.setLiveAudioDataHandler(nil)
             return
         }
-        microphoneCaptureService.setLiveAudioDataHandler { [mixedAudioStreamMixer] audioData in
-            send?(audioData)
+        microphoneCaptureService.setLiveAudioDataHandler({ [mixedAudioStreamMixer] audioData in
             Task {
                 await mixedAudioStreamMixer.appendMicrophoneAudio(audioData)
             }
-        }
+        }, speech: send)
     }
 
     private func configureMixedAudioOutput() async {
@@ -1686,16 +1732,14 @@ final class SubtitleViewModel: ObservableObject {
             return
         }
 
-        let turnID = ensureOpenTurn(for: source, start: result.start)
+        let turnID = ensureOpenTurn(for: result)
         let confirmedText = sessionTurns.first(where: { $0.id == turnID })?.text ?? ""
         let completeDraft = mergedText(existing: confirmedText, addition: normalizedTranscript)
         transcriptDrafts[source] = completeDraft
         renderTranscriptDrafts()
         scheduleUtteranceFinalization(for: turnID, source: source)
 
-        guard isTranslationAvailable else {
-            return
-        }
+        guard isTranslationAvailable, liveTranscriptEntries.contains(where: { $0.id == turnID }) else { return }
 
         Task {
             await liveTranslationService.enqueueInterimChunk(completeDraft, turnID: turnID)
@@ -1725,11 +1769,8 @@ final class SubtitleViewModel: ObservableObject {
             if result.speechFinal { finalizeCurrentTurnIfNeeded(for: source) }
             return
         }
-        let turnID = ensureOpenTurn(for: source, start: result.start)
+        let turnID = ensureOpenTurn(for: result)
         appendDeltaToTurn(delta, turnID: turnID)
-        rebuildPublishedState()
-        scheduleDraftAutosave()
-
         let currentTurnText = sessionTurns.first(where: { $0.id == turnID })?.text ?? delta
         let closesTurn = result.speechFinal || shouldFinalizeTurn(afterAppending: delta)
             || shouldFinalizeTurnForLength(currentTurnText)
@@ -1739,10 +1780,12 @@ final class SubtitleViewModel: ObservableObject {
             return
         }
 
+        rebuildPublishedState()
+        scheduleDraftAutosave()
         transcriptDrafts[source] = currentTurnText
         renderTranscriptDrafts()
         scheduleUtteranceFinalization(for: turnID, source: source)
-        if isTranslationAvailable {
+        if isTranslationAvailable, liveTranscriptEntries.contains(where: { $0.id == turnID }) {
             Task {
                 await liveTranslationService.enqueueInterimChunk(currentTurnText, turnID: turnID)
             }
@@ -1796,25 +1839,85 @@ final class SubtitleViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func ensureOpenTurn(for source: LiveAudioSource, start: Date?) -> UUID {
-        if let turn = sessionTurns.last(where: { $0.source == source && !$0.isClosed }) {
-            return turn.id
+    private func ensureOpenTurn(for result: DeepgramTranscriptResult) -> UUID {
+        let source = result.source
+        let start = result.start
+        let range = result.speechRange ?? start.map { $0...$0 }
+        if let index = sessionTurns.lastIndex(where: { $0.source == source && !$0.isClosed }) {
+            if let previous = sessionTurns[index].speechRange, let range, !sessionTurns[index].text.isEmpty {
+                sessionTurns[index].speechRange = min(previous.lowerBound, range.lowerBound)...max(previous.upperBound, range.upperBound)
+            } else {
+                sessionTurns[index].speechRange = range
+            }
+            return sessionTurns[index].id
         }
 
-        let turn = SessionTurn(
+        var turn = SessionTurn(
             source: source, speakerLabel: source == .microphone ? SL("Me") : nil,
             text: "", timestamp: start ?? Date()
         )
+        turn.captureGeneration = streamingSessionGeneration
+        turn.speechRange = range
         // A lazy microphone handshake can deliver an earlier turn after the remote one.
         let index = sessionTurns.lastIndex { $0.timestamp <= turn.timestamp }.map { $0 + 1 } ?? 0
         sessionTurns.insert(turn, at: index)
         return turn.id
     }
 
+    // A speaker label describes the socket, not necessarily a distinct utterance.
+    // Only compare live capture intervals from this run, never restored history.
+    private func overlaps(_ first: SessionTurn, _ second: SessionTurn) -> Bool {
+        guard first.captureGeneration == streamingSessionGeneration,
+              second.captureGeneration == streamingSessionGeneration,
+              let a = first.speechRange, let b = second.speechRange else { return false }
+        if a.lowerBound == a.upperBound || b.lowerBound == b.upperBound {
+            // Older results sometimes carry only the start offset.
+            return abs(a.lowerBound.timeIntervalSince(b.lowerBound)) <= 0.75
+        }
+        return a.lowerBound < b.upperBound && b.lowerBound < a.upperBound
+    }
+
+    private func repeatsSystemSpeech(_ mic: SessionTurn, text: String, includeDrafts: Bool) -> Bool {
+        guard mic.source == .microphone, mic.speechRange != nil else { return false }
+        let remote = sessionTurns.compactMap { turn -> String? in
+            guard turn.source == .system, overlaps(mic, turn) else { return nil }
+            if turn.isClosed { return turn.text }
+            return includeDrafts ? transcriptDrafts[.system] ?? turn.text : nil
+        }
+        guard !remote.isEmpty else { return false }
+        return CrossChannelTranscript.isDuplicate(text, of: remote.joined(separator: " "))
+    }
+
+    private func discardDuplicateMicrophoneTurns(matching closed: SessionTurn) {
+        // Either socket can finish first. Never discard committed speech based on an interim.
+        let candidates = closed.source == .microphone ? [closed] : sessionTurns.filter {
+            $0.isClosed && $0.source == .microphone && overlaps($0, closed)
+        }
+        for turn in candidates where repeatsSystemSpeech(turn, text: turn.text, includeDrafts: false) {
+            sessionTurns.removeAll { $0.id == turn.id }
+            pendingFinalTranslations.remove(turn.id)
+            pendingTranslationDrafts[turn.id] = nil
+            clearTranslationPreview(for: turn.id)
+            SpeecharaDiagnostics.transcription.notice("Merged overlapping microphone and system transcript")
+        }
+    }
+
+    private func clearTranslationPreview(for id: UUID) {
+        if translationPreviewTurnID == id {
+            translationPreviewTurnID = nil
+            liveTranslationEntry = nil
+        }
+    }
+
     private func renderTranscriptDrafts() {
         let label = transcriptMicrophoneLabel
         liveTranscriptEntries = sessionTurns.compactMap { turn in
             guard !turn.isClosed, let source = turn.source, let text = transcriptDrafts[source] else { return nil }
+            if repeatsSystemSpeech(turn, text: text, includeDrafts: true) {
+                clearTranslationPreview(for: turn.id)
+                pendingTranslationDrafts[turn.id] = nil
+                return nil
+            }
             return turn.dialogueEntry(text: text, microphoneLabel: label, isDraft: true)
         }
     }
@@ -1909,14 +2012,21 @@ final class SubtitleViewModel: ObservableObject {
 
         sessionTurns[lastIndex].text = trimmedText
         sessionTurns[lastIndex].isClosed = true
-        promotePendingTranslationDraftIfAvailable(turnID: sessionTurns[lastIndex].id, turnIndex: lastIndex)
+        let turnID = sessionTurns[lastIndex].id
+        discardDuplicateMicrophoneTurns(matching: sessionTurns[lastIndex])
+        renderTranscriptDrafts()
+        guard let index = sessionTurns.lastIndex(where: { $0.id == turnID }) else {
+            rebuildPublishedState()
+            scheduleDraftAutosave()
+            return
+        }
+        promotePendingTranslationDraftIfAvailable(turnID: turnID, turnIndex: index)
 
         if isTranslationAvailable {
-            let turnID = sessionTurns[lastIndex].id
             pendingFinalTranslations.insert(turnID)
             let generation = streamingSessionGeneration
             Task {
-                guard generation == streamingSessionGeneration else { return }
+                guard generation == streamingSessionGeneration, pendingFinalTranslations.contains(turnID) else { return }
                 await liveTranslationService.enqueueFinalChunk(trimmedText, turnID: turnID)
             }
         }
@@ -1935,10 +2045,7 @@ final class SubtitleViewModel: ObservableObject {
         }
 
         sessionTurns[turnIndex].translationText = draft
-        if translationPreviewTurnID == turnID {
-            translationPreviewTurnID = nil
-            liveTranslationEntry = nil
-        }
+        clearTranslationPreview(for: turnID)
         SpeecharaDiagnostics.translation.notice(
             "promoted latest preview while final translation is pending turn=\(turnID.uuidString)"
         )
@@ -2386,7 +2493,8 @@ final class SubtitleViewModel: ObservableObject {
             guard isTranslationOutputCompatible(translation, kind: "preview", turnID: turnID) else {
                 return
             }
-            guard let turn = sessionTurns.first(where: { $0.id == turnID }), !turn.isClosed else {
+            guard let turn = sessionTurns.first(where: { $0.id == turnID }), !turn.isClosed,
+                  liveTranscriptEntries.contains(where: { $0.id == turnID }) else {
                 SpeecharaDiagnostics.translation.debug(
                     "ignored late preview for closed turn=\(turnID.uuidString)"
                 )
@@ -2404,10 +2512,7 @@ final class SubtitleViewModel: ObservableObject {
                 return
             }
             pendingTranslationDrafts.removeValue(forKey: turnID)
-            if translationPreviewTurnID == turnID {
-                translationPreviewTurnID = nil
-                liveTranslationEntry = nil
-            }
+            clearTranslationPreview(for: turnID)
             applyCompletedTranslationChunk(translation, to: turnID)
         case .failed(let message):
             if let translationPreviewTurnID {

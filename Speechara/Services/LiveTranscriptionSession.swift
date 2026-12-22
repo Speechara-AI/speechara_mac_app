@@ -47,11 +47,16 @@ enum LiveTranscriptionFailure: LocalizedError {
     case timeout
     case overflow
     case service(String)
+    case providerChanged, providerRejected, noMinutes, balanceUnavailable
 
     var errorDescription: String? {
         switch self {
         case .limit(4408): return "The meeting reached the 150-minute limit."
         case .limit: return "No speech was recognized for three minutes."
+        case .providerChanged: return "Speech settings changed. Start listening again."
+        case .providerRejected: return "The speech provider rejected the session."
+        case .noMinutes: return "No Speechara minutes remain. Check your API key."
+        case .balanceUnavailable: return "Could not check Speechara minutes. Listening stopped."
         case .connection: return "The transcription connection was lost."
         case .timeout: return "The transcription connection timed out."
         case .overflow: return "The transcription audio queue is full."
@@ -67,6 +72,17 @@ final class LiveTranscriptionSession {
     typealias Clock = () -> Date
     typealias SocketFactory = @MainActor (LiveAudioSource) -> DeepgramSocket
 
+    private let id: UUID
+    private let language: String
+    private let makeSocket: SocketFactory?
+    private let onCaption: (LiveAudioSource, ProviderCaption) -> Void
+    private let balance: () async throws -> Int
+    private let onSwitch: (Int?) -> Void
+    private var balanceTask: Task<Void, Never>?
+    private var balanceDeadline: Task<Void, Never>?
+    private var switching = false
+    private var remaining: Int?
+    private(set) var route: SpeechRoute
     private let now: Clock
     private let started: Date
     private var lastSpeech: Date
@@ -80,24 +96,87 @@ final class LiveTranscriptionSession {
 
     init(
         id: UUID, language: String, now: @escaping Clock = Date.init,
-        makeSocket: @escaping SocketFactory = { _ in SpeecharaLiveSocket() },
+        makeSocket: SocketFactory? = nil,
+        route: SpeechRoute = .standard,
+        balance: @escaping () async throws -> Int = { throw LiveTranscriptionFailure.balanceUnavailable },
+        onSwitch: @escaping (Int?) -> Void = { _ in },
+        onCaption: @escaping (LiveAudioSource, ProviderCaption) -> Void = { _, _ in },
         onEvent: @escaping (DeepgramTranscriptEvent) -> Void,
         onFailure: @escaping (LiveTranscriptionFailure) -> Void
     ) {
+        self.id = id
+        self.language = language
+        self.makeSocket = makeSocket
+        self.route = route
+        self.balance = balance
+        self.onSwitch = onSwitch
+        self.onCaption = onCaption
         self.now = now
         started = now()
         lastSpeech = started
         self.onEvent = onEvent
         self.onFailure = onFailure
+        installStreams()
+    }
+
+    private func installStreams() {
+        let factory = makeSocket
+        let path = route.path
         for source in [LiveAudioSource.system, .microphone] {
             streams[source] = DeepgramLiveTranscriptionService(
-                source: source, id: id, language: language, now: now,
-                makeSocket: { makeSocket(source) },
+                source: source, id: id, language: language, route: route,
+                caption: { [weak self] value in
+                    guard let self, self.stopping || self.active() else { return }
+                    if !(value.original + value.interim).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.lastSpeech = self.now()
+                    }
+                    self.onCaption(source, value)
+                }, now: now,
+                makeSocket: { factory?(source) ?? SpeecharaLiveSocket(endpoint: path) },
                 opening: { [weak self] in self?.startTimer(for: source) },
-                opened: { [weak self] in self?.resolve(.success(())) },
+                opened: { [weak self] in
+                    guard let self, self.active() else { return }
+                    if let seconds = self.remaining {
+                        self.remaining = nil
+                        self.switching = false
+                        self.onSwitch(seconds)
+                    }
+                    self.resolve(.success(()))
+                },
                 result: { [weak self] event in self?.receive(event) },
-                failure: { [weak self] error in self?.fail(error) }
+                failure: { [weak self] error in self?.streamFailed(error, source: source) }
             )
+        }
+    }
+
+    private func streamFailed(_ error: LiveTranscriptionFailure, source: LiveAudioSource) {
+        guard !stopping else { return }
+        guard route.provider != nil, !switching else { return fail(error) }
+        switch error {
+        case .providerRejected, .connection, .timeout: break
+        default: return fail(error)
+        }
+        // Retire both transports before checking the plan. No buffered PCM crosses payers.
+        switching = true
+        timers.values.forEach { $0.cancel() }
+        timers.removeAll()
+        streams.values.forEach { $0.close() }
+        streams.removeAll()
+        onSwitch(nil)
+        balanceDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.fail(.balanceUnavailable)
+        }
+        balanceTask = Task { [weak self, balance] in
+            let seconds = try? await balance()
+            guard let self, !Task.isCancelled, self.active() else { return }
+            self.balanceDeadline?.cancel()
+            guard let seconds else { return self.fail(.balanceUnavailable) }
+            guard seconds > 0 else { return self.fail(.noMinutes) }
+            self.remaining = seconds
+            self.route = .fallback
+            self.installStreams()
+            self.streams[source]?.open()
         }
     }
 
@@ -175,7 +254,7 @@ final class LiveTranscriptionSession {
         let generation = stream.inputGeneration
         return { [weak self, weak stream] data, speech, captured in
             DispatchQueue.main.async {
-                guard let self, let stream, generation == stream.inputGeneration, self.active() else { return }
+                guard let self, let stream, self.streams[source] === stream, !self.switching, generation == stream.inputGeneration, self.active() else { return }
                 stream.process(data, speech: speech, captured: captured)
             }
         }
@@ -191,6 +270,8 @@ final class LiveTranscriptionSession {
     func beginStop(_ error: Error = CancellationError()) {
         guard !stopping else { return }
         stopReason = error
+        balanceTask?.cancel()
+        balanceDeadline?.cancel()
         timers.values.forEach { $0.cancel() }
         timers.removeAll()
         resolve(.failure(error))

@@ -17,6 +17,13 @@ protocol DeepgramSocket: AnyObject {
 /// One transport per attempt. The stream owns retries and serialization.
 @MainActor
 final class SpeecharaLiveSocket: NSObject, DeepgramSocket, URLSessionWebSocketDelegate {
+    private let endpoint: String
+
+    init(endpoint: String = "/api/stt/deepgram/live") {
+        self.endpoint = endpoint
+        super.init()
+    }
+
     private var session: URLSession?
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
@@ -28,7 +35,7 @@ final class SpeecharaLiveSocket: NSObject, DeepgramSocket, URLSessionWebSocketDe
             let request: URLRequest
             do {
                 request = try await SpeecharaBackendProxyService().makeWebSocketRequest(
-                    path: "/api/stt/deepgram/live", queryItems: query
+                    path: endpoint, queryItems: query
                 )
             } catch {
                 self.event?(.requestFailed(error))

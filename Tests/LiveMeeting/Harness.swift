@@ -75,7 +75,58 @@ extension SubtitleViewModel {
         }
     }
 
+    private static func checkPersonalProvider() {
+        let suite = "ai.speechara.personal.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = SubtitleViewModel(defaults: defaults)
+        defer { model.meetingHistoryAutosaveTask?.cancel() }
+        model.clearSubtitles()
+        model.isTranslationEnabled = true
+        model.personalProvider = .soniox
+        model.isSystemAudioListening = true
+        model.markBillingUsageStartedIfNeeded()
+        precondition(model.billingUsageIntervalStartedAt == nil && model.makeBillingUsageEventIfNeeded() == nil)
+        let time = Date(timeIntervalSinceReferenceDate: 600)
+        func send(_ source: LiveAudioSource, _ original: String, _ translated: String, _ seconds: Double,
+                  _ preview: String = "", _ previewTranslation: String = "") {
+            model.applyProviderCaption(.init(original: original, translated: translated, interim: preview,
+                interimTranslation: previewTranslation), source: source, at: time.addingTimeInterval(seconds))
+        }
+        send(.system, "", "", 0, "Hell", "При")
+        precondition(model.liveSubtitlePreview == "Hell" && model.liveTranslationPreview == "При")
+        send(.system, "Hello", "", 0.1)
+        send(.microphone, "Yes", "Да", 0.2)
+        send(.system, " there", "Привет", 0.3)
+        precondition(model.transcriptEntries.map(\.text) == ["Hello there", "Yes"])
+        precondition(model.translationEntries.map(\.text) == ["Привет", "Да"])
+        precondition(model.translationEntries.map(\.source) == [.system, .microphone])
+        precondition(model.liveSubtitlePreview.isEmpty && model.liveTranslationPreview.isEmpty)
+        send(.microphone, "This is a test sentence", "Повтор", 5)
+        send(.system, "This is a test sentence", "Проверка", 5.15)
+        send(.microphone, "", " ещё", 5.2)
+        precondition(model.transcriptEntries.count == 3 && model.translationEntries.count == 3)
+        precondition(model.meetingHistoryTranscriptBlocks().count == 3)
+        send(.microphone, " with my reply", "", 5.5)
+        precondition(model.transcriptEntries.contains { $0.text == "This is a test sentence with my reply" })
+        let generation = model.streamingSessionGeneration
+        model.switchToSpeechara(remaining: nil, generation: generation)
+        model.markBillingUsageStartedIfNeeded()
+        precondition(model.billingUsageIntervalStartedAt == nil)
+        model.switchToSpeechara(remaining: 120, generation: generation)
+        model.markBillingUsageStartedIfNeeded()
+        let started = model.billingUsageIntervalStartedAt!
+        model.meetingHistoryEndedAt = started.addingTimeInterval(5)
+        let usage = model.makeBillingUsageEventIfNeeded()!
+        precondition(usage.clientSessionId == "byok:" + generation.uuidString.lowercased())
+        precondition(usage.durationSeconds == 5 && model.makeBillingUsageEventIfNeeded() == nil)
+        model.resetSpeechRoute()
+        precondition(model.speechProviderNotice == nil && model.fallbackSessionID == nil)
+        print("PASS personal captions, overlapping replies, history, no personal usage, one paid fallback interval")
+    }
+
     static func checkLiveMeeting() {
+        checkPersonalProvider()
         checkEcho()
         let suite = "ai.speechara.tests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!

@@ -42,6 +42,10 @@ final class DeepgramLiveTranscriptionService {
         }
     }
 
+    private let route: SpeechRoute
+    private let caption: (ProviderCaption) -> Void
+    private var confirmedInput = false
+    private var handshakeSeconds: Double { route == .standard ? 8 : 24 }
     private let source: LiveAudioSource
     private let query: [URLQueryItem]
     private let now: LiveTranscriptionSession.Clock
@@ -82,6 +86,7 @@ final class DeepgramLiveTranscriptionService {
 
     init(
         source: LiveAudioSource, id: UUID, language: String,
+        route: SpeechRoute, caption: @escaping (ProviderCaption) -> Void,
         now: @escaping LiveTranscriptionSession.Clock,
         makeSocket: @escaping () -> DeepgramSocket,
         opening: @escaping () -> Void,
@@ -89,6 +94,8 @@ final class DeepgramLiveTranscriptionService {
         result: @escaping (DeepgramTranscriptEvent) -> Void,
         failure: @escaping (LiveTranscriptionFailure) -> Void
     ) {
+        self.route = route
+        self.caption = caption
         self.source = source
         self.now = now
         self.makeSocket = makeSocket
@@ -96,7 +103,7 @@ final class DeepgramLiveTranscriptionService {
         self.opened = opened
         self.result = result
         self.failure = failure
-        query = [
+        var items = [
             URLQueryItem(name: "speechara_session_id", value: id.uuidString),
             URLQueryItem(name: "model", value: "nova-3"),
             URLQueryItem(name: "language", value: language),
@@ -111,6 +118,15 @@ final class DeepgramLiveTranscriptionService {
             URLQueryItem(name: "vad_events", value: "true"),
             URLQueryItem(name: "endpointing", value: "500"),
         ]
+        switch route {
+        case .standard: break
+        case .fallback: items.append(.init(name: "speechara_ack", value: "1"))
+        case .personal(_, let revision, let target):
+            items = items.filter { $0.name == "language" || $0.name == "speechara_session_id" }
+            items.append(.init(name: "revision", value: String(revision)))
+            items.append(.init(name: "target", value: target))
+        }
+        query = items
     }
 
     func requireMicrophoneVoiceActivity() {
@@ -133,13 +149,21 @@ final class DeepgramLiveTranscriptionService {
     private func handle(_ event: DeepgramSocketEvent) {
         switch event {
         case .opened:
-            guard let started = openingSince else { return }
-            guard now().timeIntervalSince(started) < 8 else { return recover(.timeout) }
-            openingSince = nil
-            lastSend = now()
-            opened()
-            flush()
+            if route == .standard { acknowledge() }
         case .message(let data):
+            if openingSince != nil {
+                if route != .standard, (try? JSONDecoder().decode([String: Bool].self, from: data))?["ready"] == true {
+                    acknowledge()
+                }
+                return
+            }
+            if route.provider != nil {
+                guard let value = try? JSONDecoder().decode(ProviderCaption.self, from: data) else { return }
+                guard confirmedInput else { return }
+                if !value.original.isEmpty || !value.interim.isEmpty { retried = false }
+                caption(value)
+                return
+            }
             do {
                 try receive(data)
             } catch {
@@ -150,6 +174,9 @@ final class DeepgramLiveTranscriptionService {
             if code == 4408 || code == 4409 {
                 close()
                 failure(.limit(code))
+            } else if route.provider != nil && (code == 4410 || code == 4411) {
+                close()
+                failure(code == 4410 ? .providerChanged : .providerRejected)
             } else if finishing {
                 close()
             } else if sendingSince != nil {
@@ -161,6 +188,15 @@ final class DeepgramLiveTranscriptionService {
         case .requestFailed(let error):
             failure(.service(error.localizedDescription))
         }
+    }
+
+    private func acknowledge() {
+        guard let started = openingSince else { return }
+        guard now().timeIntervalSince(started) < handshakeSeconds else { return recover(.timeout) }
+        openingSince = nil
+        lastSend = now()
+        opened()
+        flush()
     }
 
     func process(_ data: Data, speech: Bool? = nil, captured: Date? = nil) {
@@ -199,7 +235,7 @@ final class DeepgramLiveTranscriptionService {
             )
         }
         if let openingSince {
-            if time.timeIntervalSince(openingSince) >= 8 { recover(.timeout) }
+            if time.timeIntervalSince(openingSince) >= handshakeSeconds { recover(.timeout) }
             return
         }
         if let sendingSince {
@@ -215,7 +251,7 @@ final class DeepgramLiveTranscriptionService {
                 endTurn()
             }
         }
-        if unfinished, time.timeIntervalSince(lastInput) >= 0.8, finalizingSince == nil {
+        if route.provider == nil, unfinished, time.timeIntervalSince(lastInput) >= 0.8, finalizingSince == nil {
             requestFinal()
         } else if time.timeIntervalSince(lastSend) >= 3 {
             pending.append(.keepAlive)
@@ -224,11 +260,12 @@ final class DeepgramLiveTranscriptionService {
     }
 
     func disable() {
+        confirmedInput = false
         inputGeneration += 1
         gate = LiveAudioGate()
         pending.removeAll()
         pendingBytes = 0
-        if openingSince != nil {
+        if openingSince != nil || route.provider != nil {
             disconnect()
         } else if unfinished || sendingSince != nil || hasDraft {
             requestFinal()
@@ -292,6 +329,7 @@ final class DeepgramLiveTranscriptionService {
             lastSend = now()
             if frames[0].bytes > 0 { sentAudioMessages += 1 }
             for case .audio(let data, let start, let voiced) in frames {
+                if generation == inputGeneration, source == .system || voiced == true { confirmedInput = true }
                 timeline.append(bytes: data.count, capturedAt: start, voiced: generation == voiceGeneration && voiced == true)
                 sentBytes += data.count
                 if generation == inputGeneration {
@@ -324,6 +362,7 @@ final class DeepgramLiveTranscriptionService {
         disconnected = false
         openingSince = nil
         sendingSince = nil
+        confirmedInput = false
         timeline = AudioTimeline()
         lastFinal = nil
         finalizingSince = nil
@@ -337,7 +376,10 @@ final class DeepgramLiveTranscriptionService {
         inputGeneration += 1
         pending.removeAll()
         pendingBytes = 0
-        if openingSince != nil || disconnected {
+        if route.provider != nil {
+            // This protocol has no Finalize command. The meeting drains late deltas on stop.
+            if !confirmedInput { close() }
+        } else if openingSince != nil || disconnected {
             close()
         } else {
             requestFinal()

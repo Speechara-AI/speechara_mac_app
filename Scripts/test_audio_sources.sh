@@ -11,6 +11,7 @@ xcrun swiftc -swift-version 5 -parse-as-library \
   Speechara/Services/LocalAudioRecordingService.swift \
   Speechara/Services/M4AAudioFileWriter.swift \
   Speechara/Services/MixedAudioStreamMixer.swift \
+  Speechara/Services/SpeechProvider.swift \
   Speechara/Services/DeepgramSocket.swift \
   Speechara/Services/LiveTranscriptionSession.swift \
   Speechara/Services/DeepgramLiveTranscriptionService.swift \

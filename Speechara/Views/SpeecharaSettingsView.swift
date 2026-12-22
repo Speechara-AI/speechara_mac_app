@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SpeecharaSettingsView: View {
+    @EnvironmentObject private var auth: AuthSessionStore
     @EnvironmentObject private var localizationStore: SpeecharaLocalizationStore
     @AppStorage("speechara.appearanceMode") private var appearanceModeRawValue = SpeecharaAppearanceMode.system.rawValue
     @AppStorage("speechara.isMiniWindowEnabled") private var isMiniWindowEnabled = true
@@ -27,6 +28,14 @@ struct SpeecharaSettingsView: View {
 
                         SpeecharaSettingsPanel(title: "Interface language") {
                             languageSelector
+                        }
+
+                        SpeecharaSettingsPanel(title: speechCopy("Personal API key", "Свой API-ключ")) {
+                            if let id = auth.session?.user.id {
+                                SpeechProviderPanel().id(id)
+                            } else {
+                                Text(speechCopy("Sign in to manage your key.", "Войдите, чтобы управлять ключом."))
+                            }
                         }
 
                         SpeecharaSettingsPanel(title: "Mini Window") {
@@ -340,6 +349,171 @@ private struct SpeecharaThemeOptionButton: View {
             return "sun.max"
         case .dark:
             return "moon.fill"
+        }
+    }
+}
+
+private struct SpeechProviderPanel: View {
+    @State private var status: SpeechProviderStatus?
+    @State private var provider = SpeechProvider.soniox
+    @State private var secret = ""
+    @State private var workspace = ""
+    @State private var region = "ap-southeast-1"
+    @State private var editing = false
+    @State private var deleting = false
+    @State private var busy = false
+    @State private var error: String?
+    @State private var requestID = UUID()
+
+    private var restricted: Bool { provider == .openai && status?.openAiEnabled != true }
+    private var valid: Bool {
+        guard !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return provider != .qwen || workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            .range(of: "^[A-Za-z0-9-]{1,63}$", options: .regularExpression) != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let status {
+                if let saved = status.provider, !editing {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(saved.name).font(.headline)
+                            Text(saved.model).foregroundStyle(.secondary)
+                            if saved == .qwen { Text(status.region + " · " + status.workspace).font(.caption) }
+                        }
+                        Spacer()
+                        Toggle(speechCopy("Use my key", "Использовать свой ключ"), isOn: Binding(
+                            get: { status.enabled },
+                            set: { run(.toggle(status.revision, $0)) }
+                        ))
+                        .toggleStyle(.switch)
+                        .disabled(!status.enabled && (!status.configured || restricted))
+                    }
+                    HStack {
+                        Button(speechCopy("Replace key", "Заменить ключ")) { editing = true; error = nil }
+                        Button(speechCopy("Delete", "Удалить"), role: .destructive) { deleting = true }
+                    }
+                    Text(status.enabled
+                         ? speechCopy("Your provider handles captions and translation. Speechara minutes stay available.",
+                                      "Субтитры и перевод обрабатывает ваш провайдер. Минуты Speechara сохраняются.")
+                         : speechCopy("The key is off. Meetings use Speechara minutes.",
+                                      "Ключ выключен. Встречи расходуют минуты Speechara."))
+                        .foregroundStyle(.secondary)
+                } else {
+                    editor(status)
+                }
+                if !status.configured || restricted {
+                    Text(restricted ? speechCopy("OpenAI is disabled on this server.", "OpenAI отключён на этом сервере.")
+                         : speechCopy("Key storage is unavailable.", "Сохранение ключей временно недоступно."))
+                        .foregroundStyle(.orange)
+                }
+                Label(speechCopy("If your provider fails, listening switches to available Speechara minutes. You’ll see a notice.",
+                                 "При отказе провайдера встреча продолжится за счёт доступных минут Speechara. Вы увидите уведомление."),
+                      systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if busy { ProgressView().controlSize(.small) }
+            if let error {
+                HStack {
+                    Text(error).foregroundStyle(.red)
+                    Spacer()
+                    Button(speechCopy("Refresh", "Обновить")) { run(.read) }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(busy)
+        .task { run(.read) }
+        .onDisappear { secret = ""; requestID = UUID(); busy = false }
+        .alert(speechCopy("Delete the API key for this account?", "Удалить API-ключ этого аккаунта?"), isPresented: $deleting) {
+            Button(SL("Cancel"), role: .cancel) {}
+            Button(speechCopy("Delete", "Удалить"), role: .destructive) {
+                if let status { run(.delete(status.revision)) }
+            }
+        } message: {
+            Text(speechCopy("This affects all your devices. Active sessions using the key will stop.",
+                            "Изменение коснётся всех устройств. Встречи с этим ключом остановятся."))
+        }
+    }
+
+    @ViewBuilder private func editor(_ status: SpeechProviderStatus) -> some View {
+        HStack {
+            Picker(speechCopy("Provider", "Провайдер"), selection: $provider) {
+                ForEach(SpeechProvider.allCases, id: \.self) { Text($0.name).tag($0) }
+            }
+            .frame(maxWidth: 245)
+            .onChange(of: provider) { _ in secret = ""; error = nil }
+            Spacer()
+            Text(provider.model).font(.callout).foregroundStyle(.secondary)
+        }
+        if provider == .qwen {
+            HStack {
+                Picker(speechCopy("Region", "Регион"), selection: $region) {
+                    Text(speechCopy("Singapore", "Сингапур")).tag("ap-southeast-1")
+                    Text(speechCopy("Beijing", "Пекин")).tag("cn-beijing")
+                }
+                TextField("Workspace ID", text: $workspace)
+            }
+        }
+        SecureField(provider.name + " API key", text: $secret)
+            .textFieldStyle(.roundedBorder).controlSize(.large)
+            .disabled(restricted || !status.configured)
+        Label(speechCopy("Speechara stores your key encrypted on its server. Your provider receives the audio and may charge you.",
+                         "Speechara хранит ключ на сервере в зашифрованном виде. Провайдер получает аудио и может взимать плату."),
+              systemImage: "lock.shield").font(.callout).foregroundStyle(.secondary)
+        HStack {
+            Button(speechCopy("Verify and enable", "Проверить и включить")) {
+                run(.save(status.revision, provider, secret, region, workspace))
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!valid || restricted || !status.configured)
+            if editing {
+                Button(SL("Cancel")) { restore(status); error = nil }
+            }
+        }
+    }
+
+    private func restore(_ value: SpeechProviderStatus) {
+        status = value
+        editing = false
+        secret = ""
+        provider = value.provider ?? .soniox
+        workspace = value.workspace
+        region = value.region.isEmpty ? "ap-southeast-1" : value.region
+    }
+
+    private func run(_ action: SpeechSettingsAction) {
+        guard !busy else { return }
+        let id = UUID()
+        requestID = id
+        busy = true
+        secret = ""
+        error = nil
+        Task { @MainActor in
+            defer { if id == requestID { busy = false } }
+            do {
+                let value = try await SpeecharaBackendProxyService().speechSettings(action)
+                guard id == requestID else { return }
+                restore(value)
+            } catch SpeechSettingsError.changed {
+                let latest = try? await SpeecharaBackendProxyService().speechSettings()
+                guard id == requestID else { return }
+                status = latest
+                if let latest { restore(latest) }
+                error = speechCopy("Settings changed on another device. Review them before trying again.",
+                                   "Настройки изменились на другом устройстве. Проверьте их перед повтором.")
+            } catch SpeechSettingsError.invalid {
+                if id == requestID {
+                    error = speechCopy("Check the key and provider settings. Your saved key was not replaced.",
+                                       "Проверьте ключ и настройки провайдера. Сохранённый ключ остался прежним.")
+                }
+            } catch {
+                if id == requestID {
+                    self.error = speechCopy("Could not confirm the change. Refresh the settings.",
+                                            "Не удалось получить подтверждение. Обновите настройки.")
+                }
+            }
         }
     }
 }

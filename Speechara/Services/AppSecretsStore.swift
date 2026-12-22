@@ -121,6 +121,15 @@ actor SpeecharaBackendProxyService {
         }
     }
 
+    func speechSettings(_ action: SpeechSettingsAction = .read) async throws -> SpeechProviderStatus {
+        let context = try await proxyContext()
+        let url = try makeURL(baseURL: context.baseURL, path: "/api/settings/speech-provider")
+        var request = try action.request(endpoint: url)
+        request.setValue("Bearer \(context.accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request, delegate: SpeechSettingsNoRedirect())
+        return try SpeechSettingsAction.decode(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
     func makeWebSocketRequest(
         path: String,
         queryItems: [URLQueryItem] = []
@@ -652,4 +661,14 @@ final class AppConfigurationStore {
         defaults.removeObject(forKey: "speechara.savedDeepgramAPIKey")
         defaults.removeObject(forKey: "speechara.savedDeepSeekAPIKey")
     }
+}
+
+// Match the account settings copy used by the web client.
+func speechCopy(_ english: String, _ russian: String) -> String {
+    SpeecharaLocalizationStore.shared.language.rawValue == "ru" ? russian : english
+}
+
+var speechTranslationRequired: String {
+    speechCopy("Select a translation language. Only Soniox supports transcript-only sessions with a personal key.",
+               "Выберите язык перевода. Со своим ключом только Soniox поддерживает встречу без перевода.")
 }

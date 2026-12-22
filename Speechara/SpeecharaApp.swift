@@ -494,6 +494,12 @@ private struct SpeecharaListeningMiniView: View {
                 }
             }
 
+            if let notice = viewModel.speechProviderNotice {
+                Label(notice, systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if viewModel.isTranslationEnabled {
                 resizableTranscriptLayout
                 .layoutPriority(1)

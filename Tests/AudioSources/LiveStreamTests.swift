@@ -73,6 +73,12 @@ private final class Meeting {
     var events = [DeepgramTranscriptEvent]()
     var failures = [LiveTranscriptionFailure]()
     var openFirst = true
+    var route = SpeechRoute.standard
+    var captions = [LiveAudioSource]()
+    var switches = [Int?]()
+    var available = 120
+    var pauseBalance = false
+    var balanceReply: CheckedContinuation<Int, Never>?
     let id = UUID()
     lazy var session = LiveTranscriptionSession(
         id: id, language: "de", now: { [unowned self] in time },
@@ -80,6 +86,16 @@ private final class Meeting {
             let socket = Socket(source, immediate: openFirst && sockets.isEmpty)
             sockets.append(socket)
             return socket
+        },
+        route: route, balance: { [unowned self] in
+            if pauseBalance { return await withCheckedContinuation { balanceReply = $0 } }
+            if available < 0 { throw LiveTranscriptionFailure.balanceUnavailable }
+            return available
+        },
+        onSwitch: { [unowned self] in switches.append($0) },
+        onCaption: { [unowned self] source, value in
+            precondition(value.translated == "Привет")
+            captions.append(source)
         },
         onEvent: { [unowned self] in events.append($0) },
         onFailure: { [unowned self] in failures.append($0) }
@@ -114,6 +130,8 @@ private final class Meeting {
 @MainActor
 enum LiveStreamTests {
     static func run() async {
+        try! providerContract()
+        await providerStreams()
         gate()
         await isolation()
         await silentMicrophone()
@@ -127,6 +145,164 @@ enum LiveStreamTests {
         await limits()
         await comparison()
         print("Live audio gate, mono sockets, timing, finalization, retries and meeting deadlines passed.")
+    }
+
+    private static func providerContract() throws {
+        let url = URL(string: "https://example.invalid/api/settings/speech-provider")!
+        let read = try SpeechSettingsAction.read.request(endpoint: url)
+        precondition(read.httpMethod == "GET" && read.httpBody == nil)
+        let save = try SpeechSettingsAction.save(7, .qwen, " sample-only ", "cn-beijing", "work-1").request(endpoint: url)
+        let body = try JSONSerialization.jsonObject(with: save.httpBody!) as! [String: Any]
+        precondition(save.httpMethod == "PUT" && save.url == url && save.timeoutInterval == 26)
+        precondition(body["workspace"] as? String == "work-1" && body["secret"] as? String == "sample-only")
+        let toggle = try SpeechSettingsAction.toggle(7, false).request(endpoint: url)
+        precondition(toggle.httpMethod == "PATCH" && !String(decoding: toggle.httpBody!, as: UTF8.self).contains("secret"))
+        let delete = try SpeechSettingsAction.delete(8).request(endpoint: url)
+        precondition(delete.httpMethod == "DELETE" && delete.url?.query == "revision=8" && delete.httpBody == nil)
+        for code in [409, 422, 503] {
+            do { _ = try SpeechSettingsAction.decode(Data(), status: code); fatalError() }
+            catch SpeechSettingsError.changed { precondition(code == 409) }
+            catch SpeechSettingsError.invalid { precondition(code == 422) }
+            catch SpeechSettingsError.unavailable { precondition(code == 503) }
+        }
+        let data = Data(#"{"provider":null,"region":"","workspace":"","enabled":false,"revision":0,"configured":true,"openAiEnabled":false}"#.utf8)
+        let standard = try SpeechSettingsAction.decode(data, status: 200).route(target: "off")
+        precondition(standard == .standard)
+        for provider in SpeechProvider.allCases {
+            let status = SpeechProviderStatus(provider: provider, region: "", workspace: "", enabled: true,
+                                              revision: 7, configured: true, openAiEnabled: provider != .openai)
+            let route = try? status.route(target: "ru")
+            precondition((route == nil) == (provider == .openai))
+            precondition(((try? status.route(target: "off")) != nil) == (provider == .soniox))
+        }
+        print("PASS personal speech settings, secret isolation, revision conflict, provider and target constraints")
+    }
+
+    private static func providerStreams() async {
+        let m = Meeting()
+        m.route = .personal(.soniox, 12, "ru")
+        let start = Task { try await m.session.start(primary: .system) }
+        await m.drain()
+        let own = m.sockets[0]
+        precondition(own.query["revision"] == "12" && own.query["target"] == "ru" && own.query["language"] == "de")
+        precondition(own.query.count == 4 && own.query["speechara_session_id"] == m.id.uuidString)
+        m.system(pcm(500))
+        await m.drain()
+        precondition(own.binary.isEmpty)
+        let ready = #"{"ready":true}"#
+        let delta = #"{"original":"Hi","translated":"Привет","interim":"","interimTranslation":""}"#
+        own.text(ready)
+        try! await start.value
+        precondition(own.binary.count == 1)
+        own.text(delta)
+        let mic = m.session.microphoneInput(enabled: true)!
+        mic(pcm(500), false, m.time)
+        await m.drain()
+        precondition(m.sockets.count == 1)
+        mic(pcm(150), true, m.time)
+        await m.drain()
+        let local = m.sockets[1]
+        local.emit(.opened)
+        precondition(local.binary.isEmpty)
+        local.text(ready)
+        local.text(delta)
+        precondition(m.captions == [.system, .microphone] && m.events.isEmpty)
+        _ = m.session.microphoneInput(enabled: false)
+        local.text(delta)
+        precondition(m.captions.count == 2)
+        own.emit(.closed(1006))
+        let retry = m.sockets[2]
+        precondition(m.switches.isEmpty && retry.query == own.query)
+        retry.emit(.closed(1006))
+        await m.drain()
+        precondition(m.switches == [nil] && m.sockets.count == 4)
+        let plan = m.sockets[3]
+        plan.emit(.opened)
+        precondition(plan.query["speechara_ack"] == "1" && plan.query["speechara_session_id"] == m.id.uuidString)
+        precondition(plan.query["revision"] == nil && plan.binary.isEmpty && m.switches.count == 1)
+        own.text(delta)
+        m.system(pcm(500))
+        plan.text(ready)
+        await m.drain()
+        precondition(m.switches == [nil, 120] && plan.binary.isEmpty && m.captions.count == 2)
+        m.session.input(.system, enabled: true)!(pcm(650))
+        await m.drain()
+        precondition(plan.binary == [pcm(650)])
+        await m.stop()
+
+        for code in [4410, 4408, 4409, 4411] {
+            let f = Meeting()
+            f.route = .personal(.gemini, 7, "fr")
+            f.available = 0
+            let starting = Task { try await f.session.start(primary: .system) }
+            await f.drain()
+            f.sockets[0].emit(.closed(code))
+            do { try await starting.value; fatalError("unexpected paid fallback") }
+            catch LiveTranscriptionFailure.providerChanged { precondition(code == 4410) }
+            catch LiveTranscriptionFailure.limit(let actual) { precondition(actual == code) }
+            catch LiveTranscriptionFailure.noMinutes { precondition(code == 4411) }
+            catch { fatalError("unexpected failure") }
+            precondition(f.sockets.count == 1 && f.switches.count == (code == 4411 ? 1 : 0))
+            await f.stop()
+        }
+        let timed = Meeting()
+        timed.route = .personal(.soniox, 1, "off")
+        let waiting = Task { try await timed.session.start(primary: .system) }
+        await timed.drain()
+        timed.sockets[0].emit(.closed(4411))
+        await timed.drain()
+        timed.advance(25)
+        timed.advance(25)
+        do { try await waiting.value; fatalError() } catch {}
+        precondition(timed.switches == [nil] && timed.sockets.count == 3)
+        await timed.stop()
+        for delay in [false, true] {
+            let f = Meeting()
+            f.route = .personal(.soniox, 10, "off")
+            f.pauseBalance = delay
+            f.available = -1
+            let task = Task { try await f.session.start(primary: .system) }
+            await f.drain()
+            f.sockets[0].text(ready)
+            try! await task.value
+            f.sockets[0].emit(.closed(4411))
+            await f.drain()
+            if delay {
+                precondition(f.balanceReply != nil)
+                await f.stop()
+                f.balanceReply?.resume(returning: 220)
+                await f.drain()
+                precondition(f.failures.isEmpty)
+            } else {
+                guard case .balanceUnavailable = f.failures.first else { fatalError() }
+                await f.stop()
+            }
+            precondition(f.switches == [nil] && f.sockets.count == 1)
+        }
+
+        let cancelled = Meeting()
+        cancelled.route = .personal(.qwen, 3, "ru")
+        let pending = Task { try await cancelled.session.start(primary: .system) }
+        await cancelled.drain()
+        cancelled.sockets[0].emit(.closed(4411))
+        await cancelled.drain()
+        let fallback = cancelled.sockets[1]
+        fallback.emit(.opened)
+        await cancelled.stop()
+        fallback.text(ready)
+        do { try await pending.value; fatalError() } catch is CancellationError {} catch { fatalError() }
+        precondition(cancelled.switches == [nil] && fallback.binary.isEmpty)
+        let fresh = Meeting()
+        fresh.route = .personal(.qwen, 4, "ru")
+        let restarted = Task { try await fresh.session.start(primary: .system) }
+        await fresh.drain()
+        fresh.sockets[0].text(ready)
+        try! await restarted.value
+        precondition(fresh.switches.isEmpty && fresh.sockets[0].query["revision"] == "4")
+        precondition(fresh.sockets[0].query["speechara_ack"] == nil && fresh.id != cancelled.id)
+        await fresh.stop()
+        print("PASS unknown balance, cancellation during balance and handshake, late ready, new personal session")
+        print("PASS two personal sockets, ack, mic mute, retry, no replay, limits, balance and fallback timeout")
     }
 
     private static func gate() {

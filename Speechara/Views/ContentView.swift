@@ -34,6 +34,10 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 20) {
                 heroSection
 
+                if let notice = viewModel.speechProviderNotice {
+                    InlineStatusMessage(text: notice, tint: .blue)
+                }
+
                 if let errorMessage = viewModel.errorMessage {
                     InlineStatusMessage(text: errorMessage, tint: .red)
                 }
@@ -2517,6 +2521,17 @@ private struct ListeningSetupSheet: View {
                             Spacer()
                         }
 
+                        if let provider = viewModel.setupProvider {
+                            Label(provider.name + " · " + (provider != .soniox && !viewModel.isTranslationEnabled
+                                ? speechTranslationRequired
+                                : speechCopy("Your API key. If unavailable, listening uses available Speechara minutes.",
+                                             "Свой ключ. При отказе провайдера будут использоваться доступные минуты Speechara.")),
+                                  systemImage: "key.fill")
+                                .font(.callout).foregroundStyle(.secondary)
+                        } else if let message = viewModel.setupProviderError {
+                            Text(message).foregroundStyle(.orange)
+                        }
+
                         VStack(spacing: 12) {
                             ListeningSetupCard(
                                 iconName: "ear.fill",
@@ -2674,7 +2689,8 @@ private struct ListeningSetupSheet: View {
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(viewModel.isBusy)
+                    .disabled(viewModel.isBusy || (viewModel.setupProvider != nil &&
+                        viewModel.setupProvider != .soniox && !viewModel.isTranslationEnabled))
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 8)
@@ -2690,6 +2706,7 @@ private struct ListeningSetupSheet: View {
                 alignment: .top
             )
         }
+        .task { await viewModel.refreshSetupProvider() }
     }
 
     private var backgroundGradient: LinearGradient {

@@ -2162,6 +2162,7 @@ private final class DesktopOAuthCallbackWaiter: @unchecked Sendable {
 
                 group.addTask {
                     try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                    self.queue.async { self.finishCallbackLocked(with: .failure(timeoutError)) }
                     throw timeoutError
                 }
 

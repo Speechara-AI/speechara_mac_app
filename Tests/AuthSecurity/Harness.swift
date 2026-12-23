@@ -76,6 +76,19 @@ extension AuthService {
             _ = try CallbackPayload(url: URL(string: "speechara://auth/callback?code=one&state=one&state=two")!)
             preconditionFailure("Duplicate callback state was accepted")
         } catch is AuthServiceError {}
+        let callback = URL(string: "speechara://auth/callback?code=test&state=state")!
+        let accepted = DesktopOAuthCallbackWaiter()
+        auth.activeDesktopCallbackWaiter = accepted
+        precondition(!auth.handleIncomingURL(URL(string: "speechara://other/callback")!))
+        precondition(!auth.handleIncomingURL(URL(string: "speechara://auth/other")!))
+        precondition(auth.handleIncomingURL(callback))
+        let received = try await accepted.waitForCallback(timeout: 1, timeoutError: AuthServiceError.timedOutWaitingForGoogle)
+        precondition(received == callback)
+        do {
+            _ = try await DesktopOAuthCallbackWaiter().waitForCallback(timeout: 0, timeoutError: AuthServiceError.timedOutWaitingForGoogle)
+            preconditionFailure("Missing callback did not time out")
+        } catch AuthServiceError.timedOutWaitingForGoogle {}
+        print("PASS: desktop callback routing and timeout")
         print("PASS: desktop PKCE request/exchange, social MFA challenge, duplicate callback rejection")
     }
 }

@@ -1,5 +1,17 @@
 # Speechara macOS Version History
 
+## 2.1.0 - 2026-12-23
+
+### Added
+- Hear translated speech through your headphones using the voices on your Mac. Turn on Speak translation at setup or switch Dubbing on and off during a meeting. Speech synthesis runs locally at no extra cost. Live translation still requires an online connection.
+- Adjust Original to lower the sound from other apps while your Mac speaks. The original volume returns between phrases.
+- Use a personal speech provider in Settings. A key saved on the web is available when you sign in with the same Speechara account.
+
+### Fixed
+- Check for speech on the microphone before marking a turn as Me and filter repeated system audio.
+- Keep the floating window out of the way while the main window is visible.
+- Enter or paste a six-digit authenticator code in separate cells.
+
 ## 2.0.9 - 2026-12-18
 
 ### Changed

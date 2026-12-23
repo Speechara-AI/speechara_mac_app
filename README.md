@@ -1,8 +1,8 @@
 # Speechara
 
-Minimal native macOS SwiftUI MVP for a future live subtitles and translation tool.
+Native macOS client for live captions and translation. [Spoken translation](Docs/SpokenTranslation.md) uses the voices installed on the Mac and ships in the standard Speechara app.
 
-## What this MVP does
+## Features
 
 - Shows a single macOS window built with SwiftUI.
 - Requests macOS screen and system audio recording permission when needed.

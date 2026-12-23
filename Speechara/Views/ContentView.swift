@@ -46,6 +46,10 @@ struct ContentView: View {
                     InlineStatusMessage(text: translationMessage, tint: .orange)
                 }
 
+                if let voiceMessage = viewModel.voiceMessage {
+                    InlineStatusMessage(text: voiceMessage, tint: .orange)
+                }
+
                 if shouldShowMicrophoneOffWarning {
                     MicrophoneOffWarningBanner {
                         isMicrophoneOffWarningDismissed = true
@@ -267,11 +271,17 @@ struct ContentView: View {
 
     private var heroSection: some View {
         SurfaceCard(accent: primaryActionTint.opacity(0.16), contentPadding: 12) {
-            ViewThatFits(in: .horizontal) {
-                fullToolbar
-                compactToolbar
+            VStack(alignment: .leading, spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    fullToolbar
+                    compactToolbar
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if viewModel.isSystemAudioListening {
+                    Divider()
+                    DubbingControls(viewModel: viewModel)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity)
     }
@@ -1033,6 +1043,66 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct DubbingControls: View {
+    @ObservedObject var viewModel: SubtitleViewModel
+    var compact = false
+
+    var body: some View {
+        HStack(spacing: compact ? 8 : 14) {
+            Toggle(isOn: Binding(get: { viewModel.isVoiceEnabled }, set: viewModel.setLiveDubbing)) {
+                Label(SL("Dubbing"), systemImage: viewModel.isSpeakingTranslation ? "waveform" : "headphones")
+                    .foregroundStyle(viewModel.isVoiceEnabled ? Color.accentColor : .primary)
+                    .fontWeight(.semibold)
+            }
+            .toggleStyle(.switch)
+            .fixedSize()
+            .disabled(viewModel.isBusy && !viewModel.isVoiceEnabled)
+            .help(SL("Speak translated system audio using the Mac voice. Use headphones."))
+
+            if !viewModel.isTranslationEnabled {
+                Picker(SL("Live translation"), selection: $viewModel.selectedTranslationLanguage) {
+                    ForEach(viewModel.availableTranslationLanguages) { language in
+                        Text(language.displayName).tag(language)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 170)
+            } else {
+                Divider().frame(height: 17)
+                Group {
+                    Text(SL("Original"))
+                        .fontWeight(.medium)
+                        .fixedSize()
+                    Slider(value: Binding(
+                        get: { viewModel.originalVolume },
+                        set: { viewModel.originalVolume = ($0 * 100).rounded() / 100 }
+                    ), in: 0...1) {
+                        Text(SL("Original volume during dubbing"))
+                    }
+                    .labelsHidden()
+                    .frame(minWidth: 66, maxWidth: compact ? 160 : 210)
+                    .accessibilityValue(viewModel.originalVolume.formatted(.percent))
+                    Text(viewModel.originalVolume.formatted(.percent))
+                        .monospacedDigit()
+                        .frame(width: 46, alignment: .trailing)
+                }
+                .disabled(viewModel.mixUnavailable)
+                .help(SL("Original volume during dubbing"))
+                if !compact {
+                    Text(SL("Full volume between phrases"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: compact ? 12 : 13, design: .rounded))
+        .controlSize(compact ? .small : .regular)
     }
 }
 
@@ -2556,6 +2626,18 @@ private struct ListeningSetupSheet: View {
                                     .disabled(!viewModel.isTranslationEnabled)
                                     .opacity(viewModel.isTranslationEnabled ? 1 : 0.45)
                                 }
+                            }
+
+                            ListeningSetupCard(
+                                iconName: "headphones",
+                                accentColor: .accentColor,
+                                title: "Speak translation",
+                                subtitle: "Your Mac reads translated system audio at no extra cost. Select headphones as your Mac output."
+                            ) {
+                                Toggle(SL("Speak translation"), isOn: $viewModel.isVoiceEnabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .disabled(!viewModel.isTranslationEnabled)
                             }
                         }
                     }

@@ -125,7 +125,57 @@ extension SubtitleViewModel {
         print("PASS personal captions, overlapping replies, history, no personal usage, one paid fallback interval")
     }
 
+    private static func checkProviderDubbing() {
+        let suite = "ai.speechara.providerVoice.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = SubtitleViewModel(defaults: defaults)
+        defer { model.meetingHistoryAutosaveTask?.cancel() }
+        model.personalProvider = .qwen
+        model.isTranslationEnabled = true
+        precondition(!model.isVoiceEnabled)
+        let output = TestDubbingOutput()
+        func start() {
+            model.isVoiceEnabled = true
+            let voice = SpokenTranslation(output: output)
+            model.voice = voice
+            voice.prepare(language: "ru")
+            voice.start(excludesOwnAudio: true)
+        }
+        func send(_ text: String, source: LiveAudioSource = .system, preview: String = "") {
+            model.applyProviderCaption(.init(original: "", translated: text, interim: "",
+                interimTranslation: preview), source: source, at: Date(timeIntervalSinceReferenceDate: 600))
+        }
+        send("До включения.")
+        start()
+        send("", preview: "Черновик.")
+        send("Ответ.", source: .microphone)
+        send("Привет")
+        precondition(output.lines.isEmpty)
+        send(" всем!")
+        precondition(output.lines == ["Привет всем!"])
+        send("Старая фраза")
+        model.stopVoice()
+        start()
+        send("Новая фраза.")
+        guard output.lines == ["Привет всем!", "Новая фраза."] else {
+            print("FAIL stale provider fragment after stopping and restarting dubbing")
+            exit(1)
+        }
+        send("Отменено")
+        model.isTranslationEnabled = false
+        precondition(model.providerVoiceText.isEmpty && model.providerVoiceTask == nil)
+        model.isTranslationEnabled = true
+        start()
+        send("Провайдер")
+        model.switchToSpeechara(remaining: nil, generation: model.streamingSessionGeneration)
+        precondition(model.providerVoiceText.isEmpty && model.providerVoiceTask == nil)
+        model.stopVoice()
+        print("PASS provider dubbing, microphone and preview exclusion, stop, restart and fallback")
+    }
+
     static func checkLiveMeeting() {
+        checkProviderDubbing()
         checkPersonalProvider()
         checkEcho()
         let suite = "ai.speechara.tests.\(UUID())"
@@ -168,7 +218,37 @@ extension SubtitleViewModel {
         let restored = SubtitleViewModel(defaults: defaults)
         precondition(restored.transcriptForAnswerAssist() == model.transcriptForAnswerAssist())
         precondition(restored.translationEntries.map(\.id) == ids)
+        precondition(model.originalVolume == 0.25)
+        model.originalVolume = 0
+        precondition(SubtitleViewModel(defaults: defaults).originalVolume == 0)
+        model.setLiveDubbing(true)
+        precondition(!model.isVoiceEnabled)
         model.isSystemAudioListening = true
+        model.isTranslationEnabled = true
+        model.isTranslationAvailable = true
+        model.excludesOwnAudio = true
+        model.setLiveDubbing(true)
+        precondition(model.isVoiceEnabled && model.voice != nil && !model.isSpeakingTranslation)
+        let firstVoice = model.voice
+        model.setLiveDubbing(true)
+        precondition(model.voice === firstVoice)
+        model.originalVolume = 0.46
+        model.setLiveDubbing(false)
+        precondition(model.voice == nil && model.mix == nil && model.isSystemAudioListening)
+        precondition(model.isTranslationEnabled && model.isTranslationAvailable)
+        precondition(SubtitleViewModel(defaults: defaults).originalVolume == 0.46)
+        model.excludesOwnAudio = false
+        model.setLiveDubbing(true)
+        precondition(!model.isVoiceEnabled && model.voice == nil && model.voiceMessage != nil)
+        model.excludesOwnAudio = true
+        model.isTranslationEnabled = false
+        model.isTranslationAvailable = false
+        model.setLiveDubbing(true)
+        precondition(model.isVoiceEnabled && model.isTranslationEnabled && model.translationPreparationTask != nil)
+        model.translationPreparationTask?.cancel()
+        model.stopVoice()
+        precondition(model.voice == nil && model.mix == nil && !model.isSpeakingTranslation)
+        print("PASS live dubbing toggle, saved original volume, feedback protection and retry")
         model.markBillingUsageStartedIfNeeded()
         let first = model.billingUsageIntervalStartedAt
         model.isMicrophoneListening = true
@@ -180,6 +260,17 @@ extension SubtitleViewModel {
         precondition(model.makeBillingUsageEventIfNeeded() == nil)
         print("PASS overlapping turns, translation, history, draft restore and one usage interval")
     }
+}
+
+@MainActor
+private final class TestDubbingOutput: TranslationAudioOutput {
+    var lines = [String]()
+    func prepare(language: String) throws {}
+    func play(_ text: String, catchingUp: Bool, completion: @escaping (Bool) -> Void) {
+        lines.append(text)
+        completion(true)
+    }
+    func stop() {}
 }
 
 @main

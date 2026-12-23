@@ -23,6 +23,8 @@
 		B10000000000000000000009 /* DeepSeekTranslationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000C /* DeepSeekTranslationService.swift */; };
 		B10000000000000000000010 /* MicrophoneCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000D /* MicrophoneCaptureService.swift */; };
 		B10000000000000000000011 /* MixedAudioStreamMixer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000E /* MixedAudioStreamMixer.swift */; };
+		B90000000000000000000011 /* SpokenTranslation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9000000000000000000000E /* SpokenTranslation.swift */; };
+		B90000000000000000000012 /* OriginalAudioMix.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9000000000000000000000F /* OriginalAudioMix.swift */; };
 		B10000000000000000000012 /* LocalAudioRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000F /* LocalAudioRecordingService.swift */; };
 		B10000000000000000000013 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000011 /* Assets.xcassets */; };
 		B10000000000000000000014 /* DeepSeekSummaryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000012 /* DeepSeekSummaryService.swift */; };
@@ -33,6 +35,8 @@
 		B10000000000000000000019 /* AppPermissionsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000017 /* AppPermissionsController.swift */; };
 		B10000000000000000000020 /* DeepSeekMeetingProtocolService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000018 /* DeepSeekMeetingProtocolService.swift */; };
 		B10000000000000000000021 /* AuthenticationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000019 /* AuthenticationView.swift */; };
+		B90000000000000000000021 /* SixDigitCodeInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = F90000000000000000000019 /* SixDigitCodeInput.swift */; };
+		B90000000000000000000022 /* ListeningWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9000000000000000000001A /* ListeningWindows.swift */; };
 		B10000000000000000000022 /* AuthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001A /* AuthService.swift */; };
 		B10000000000000000000023 /* MeetingSessionHistoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001B /* MeetingSessionHistoryService.swift */; };
 		B10000000000000000000024 /* SpeecharaWorkspaceShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000001C /* SpeecharaWorkspaceShellView.swift */; };
@@ -69,6 +73,8 @@
 		F1000000000000000000000C /* DeepSeekTranslationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekTranslationService.swift; sourceTree = "<group>"; };
 		F1000000000000000000000D /* MicrophoneCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCaptureService.swift; sourceTree = "<group>"; };
 		F1000000000000000000000E /* MixedAudioStreamMixer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MixedAudioStreamMixer.swift; sourceTree = "<group>"; };
+		F9000000000000000000000E /* SpokenTranslation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenTranslation.swift; sourceTree = "<group>"; };
+		F9000000000000000000000F /* OriginalAudioMix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OriginalAudioMix.swift; sourceTree = "<group>"; };
 		F1000000000000000000000F /* LocalAudioRecordingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAudioRecordingService.swift; sourceTree = "<group>"; };
 		F10000000000000000000010 /* Speechara.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Speechara.entitlements; sourceTree = "<group>"; };
 		F10000000000000000000011 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -80,6 +86,8 @@
 		F10000000000000000000017 /* AppPermissionsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPermissionsController.swift; sourceTree = "<group>"; };
 		F10000000000000000000018 /* DeepSeekMeetingProtocolService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepSeekMeetingProtocolService.swift; sourceTree = "<group>"; };
 		F10000000000000000000019 /* AuthenticationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthenticationView.swift; sourceTree = "<group>"; };
+		F90000000000000000000019 /* SixDigitCodeInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SixDigitCodeInput.swift; sourceTree = "<group>"; };
+		F9000000000000000000001A /* ListeningWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningWindows.swift; sourceTree = "<group>"; };
 		F1000000000000000000001A /* AuthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthService.swift; sourceTree = "<group>"; };
 		F1000000000000000000001B /* MeetingSessionHistoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingSessionHistoryService.swift; sourceTree = "<group>"; };
 		F1000000000000000000001C /* SpeecharaWorkspaceShellView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeecharaWorkspaceShellView.swift; sourceTree = "<group>"; };
@@ -138,6 +146,8 @@
 			children = (
 				F10000000000000000000002 /* ContentView.swift */,
 				F10000000000000000000019 /* AuthenticationView.swift */,
+				F90000000000000000000019 /* SixDigitCodeInput.swift */,
+				F9000000000000000000001A /* ListeningWindows.swift */,
 				F10000000000000000000014 /* SpeecharaSettingsView.swift */,
 				F10000000000000000000016 /* PermissionsOnboardingView.swift */,
 				F1000000000000000000001C /* SpeecharaWorkspaceShellView.swift */,
@@ -177,6 +187,8 @@
 				F1000000000000000000000C /* DeepSeekTranslationService.swift */,
 				F1000000000000000000000D /* MicrophoneCaptureService.swift */,
 				F1000000000000000000000E /* MixedAudioStreamMixer.swift */,
+				F9000000000000000000000E /* SpokenTranslation.swift */,
+				F9000000000000000000000F /* OriginalAudioMix.swift */,
 				F1000000000000000000000F /* LocalAudioRecordingService.swift */,
 				F10000000000000000000013 /* DeepSeekAnswerAssistService.swift */,
 				F10000000000000000000012 /* DeepSeekSummaryService.swift */,
@@ -321,6 +333,8 @@
 				B10000000000000000000009 /* DeepSeekTranslationService.swift in Sources */,
 				B10000000000000000000010 /* MicrophoneCaptureService.swift in Sources */,
 				B10000000000000000000011 /* MixedAudioStreamMixer.swift in Sources */,
+				B90000000000000000000011 /* SpokenTranslation.swift in Sources */,
+				B90000000000000000000012 /* OriginalAudioMix.swift in Sources */,
 				B10000000000000000000012 /* LocalAudioRecordingService.swift in Sources */,
 				B10000000000000000000014 /* DeepSeekSummaryService.swift in Sources */,
 				B10000000000000000000015 /* DeepSeekAnswerAssistService.swift in Sources */,
@@ -330,6 +344,8 @@
 				B10000000000000000000019 /* AppPermissionsController.swift in Sources */,
 				B10000000000000000000020 /* DeepSeekMeetingProtocolService.swift in Sources */,
 				B10000000000000000000021 /* AuthenticationView.swift in Sources */,
+				B90000000000000000000021 /* SixDigitCodeInput.swift in Sources */,
+				B90000000000000000000022 /* ListeningWindows.swift in Sources */,
 				B10000000000000000000022 /* AuthService.swift in Sources */,
 				B10000000000000000000023 /* MeetingSessionHistoryService.swift in Sources */,
                 B10000000000000000000031 /* SessionDraft.swift in Sources */,
@@ -442,7 +458,7 @@
 				CODE_SIGN_ENTITLEMENTS = Speechara/Speechara.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 33;
+				CURRENT_PROJECT_VERSION = 34;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = P7FFVJWCKW;
@@ -458,7 +474,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
-				MARKETING_VERSION = 2.0.9;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac;
 				PRODUCT_NAME = Speechara;
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -477,7 +493,7 @@
 				CODE_SIGN_ENTITLEMENTS = Speechara/Speechara.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 33;
+				CURRENT_PROJECT_VERSION = 34;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = P7FFVJWCKW;
@@ -493,7 +509,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
-				MARKETING_VERSION = 2.0.9;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = ai.speechara.mac;
 				PRODUCT_NAME = Speechara;
 				PROVISIONING_PROFILE_SPECIFIER = "";

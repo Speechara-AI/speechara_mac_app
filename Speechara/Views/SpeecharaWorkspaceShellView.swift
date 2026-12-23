@@ -111,7 +111,9 @@ private enum SpeecharaShellTheme {
 struct SpeecharaWorkspaceShellView: View {
     @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var authStore: AuthSessionStore
+#if !APP_STORE
     @ObservedObject private var updateController = SpeecharaUpdateController.shared
+#endif
     @AppStorage("speechara.focusModeEnabled") private var isFocusModeEnabled = false
     @AppStorage("speechara.sidebarCollapsed") private var isSidebarCollapsed = true
     @State private var selectedSection: SpeecharaAppSection = .workspace

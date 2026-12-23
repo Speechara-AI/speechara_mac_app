@@ -80,7 +80,6 @@ final class SystemAudioCaptureService: @unchecked Sendable {
     private var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
     private var ioProcID: AudioDeviceIOProcID?
     private var tapFormat: AVAudioFormat?
-    private var streamBytesPerFrame: UInt32 = 0
     private var liveAudioDataHandler: (@Sendable (Data) -> Void)?
     private var audioLevelHandler: (@Sendable (Double) -> Void)?
     private var liveAudioEncoder = AudioChunkEncoder()
@@ -102,13 +101,37 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         }
     }
 
-    func startCapture(recordAudio: Bool) async throws {
+    /// Returns whether this tap excludes audio rendered by our process.
+    func startCapture(recordAudio: Bool) async throws -> Bool {
         try await Task.detached(priority: .userInitiated) { [self] in
             try startCaptureSynchronously(recordAudio: recordAudio)
         }.value
     }
 
-    private func startCaptureSynchronously(recordAudio: Bool) throws {
+    // Separate instance for local playback only. No microphone, recording or network handlers.
+    private struct Monitor {
+        let deviceUID: String
+        let queue: DispatchQueue
+        let receive: (AVAudioPCMBuffer, TimeInterval) -> Void
+        let prepare: (AVAudioFormat) throws -> Void
+    }
+
+    func startMonitor(deviceUID: String, queue: DispatchQueue,
+                      receive: @escaping (AVAudioPCMBuffer, TimeInterval) -> Void,
+                      prepare: @escaping (AVAudioFormat) throws -> Void) throws {
+        let monitor = Monitor(deviceUID: deviceUID, queue: queue, receive: receive, prepare: prepare)
+        _ = try startCaptureSynchronously(recordAudio: false, monitor: monitor)
+    }
+
+    func stopMonitor() {
+        do {
+            try stopCaptureIfNeeded()
+        } catch {
+            SpeecharaDiagnostics.audio.error("Monitor cleanup: \(error.localizedDescription)")
+        }
+    }
+
+    private func startCaptureSynchronously(recordAudio: Bool, monitor: Monitor? = nil) throws -> Bool {
         _ = recordAudio
 
         guard tapID == kAudioObjectUnknown, aggregateDeviceID == kAudioObjectUnknown else {
@@ -120,12 +143,26 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         }
 
         do {
-            let processObjectIDs = (try? Self.currentProcessObjectID()).map { [$0] } ?? []
-            let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: processObjectIDs)
-            tapDescription.name = "Speechara System Audio"
+            // Voice can first be enabled mid-meeting. Register the process before making
+            // the transcription tap, even if no speech engine has started yet.
+            var ownID = try? Self.currentProcessObjectID()
+            if ownID == nil {
+                let engine = AVAudioEngine()
+                _ = engine.outputNode
+                ownID = try? Self.currentProcessObjectID()
+            }
+            let tapDescription: CATapDescription
+            if let monitor {
+                guard let ownID else { throw SystemAudioCaptureError.unsupportedSystemAudioTap }
+                tapDescription = CATapDescription(excludingProcesses: [ownID], deviceUID: monitor.deviceUID, stream: 0)
+                tapDescription.muteBehavior = .mutedWhenTapped
+            } else {
+                tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: ownID.map { [$0] } ?? [])
+                tapDescription.muteBehavior = .unmuted
+            }
+            tapDescription.name = monitor == nil ? "Speechara System Audio" : "Speechara Original"
             tapDescription.uuid = UUID()
             tapDescription.isPrivate = true
-            tapDescription.muteBehavior = CATapMuteBehavior.unmuted
 
             var newTapID = AudioObjectID(kAudioObjectUnknown)
             var status = AudioHardwareCreateProcessTap(tapDescription, &newTapID)
@@ -143,10 +180,11 @@ final class SystemAudioCaptureService: @unchecked Sendable {
                 throw SystemAudioCaptureError.unsupportedAudioFormat
             }
 
+            try monitor?.prepare(audioFormat)
             let tapUID = try Self.tapUID(for: newTapID)
             let aggregateUID = "com.speechara.system-audio.\(UUID().uuidString)"
             let aggregateDescription: [String: Any] = [
-                kAudioAggregateDeviceNameKey: "Speechara System Audio",
+                kAudioAggregateDeviceNameKey: tapDescription.name,
                 kAudioAggregateDeviceUIDKey: aggregateUID,
                 kAudioAggregateDeviceIsPrivateKey: true,
                 kAudioAggregateDeviceTapAutoStartKey: false,
@@ -167,7 +205,6 @@ final class SystemAudioCaptureService: @unchecked Sendable {
 
             processingQueue.sync {
                 tapFormat = audioFormat
-                streamBytesPerFrame = streamDescription.mBytesPerFrame
                 liveAudioEncoder = AudioChunkEncoder()
                 captureError = nil
                 isProcessingAudio = true
@@ -178,7 +215,7 @@ final class SystemAudioCaptureService: @unchecked Sendable {
 
             var newIOProcID: AudioDeviceIOProcID?
             let ioBlock: AudioDeviceIOBlock = { [weak self] _, inputData, _, _, _ in
-                self?.copyAndProcessInputData(inputData)
+                self?.copyAndProcessInputData(inputData, monitor: monitor, format: audioFormat)
             }
             status = AudioDeviceCreateIOProcIDWithBlock(&newIOProcID, newAggregateDeviceID, nil, ioBlock)
             guard status == noErr, let newIOProcID else {
@@ -190,6 +227,7 @@ final class SystemAudioCaptureService: @unchecked Sendable {
             guard status == noErr else {
                 throw SystemAudioCaptureError.failedToStartDevice(status)
             }
+            return ownID != nil
         } catch {
             try? stopCaptureIfNeeded()
             throw error
@@ -207,8 +245,8 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         return nil
     }
 
-    private func copyAndProcessInputData(_ inputData: UnsafePointer<AudioBufferList>) {
-        let bytesPerFrame = streamBytesPerFrame
+    private func copyAndProcessInputData(_ inputData: UnsafePointer<AudioBufferList>, monitor: Monitor?, format: AVAudioFormat) {
+        let bytesPerFrame = format.streamDescription.pointee.mBytesPerFrame
         guard bytesPerFrame > 0 else {
             return
         }
@@ -244,8 +282,16 @@ final class SystemAudioCaptureService: @unchecked Sendable {
             frameCount: frameCount,
             capturedAtUptimeNanoseconds: DispatchTime.now().uptimeNanoseconds
         )
-        processingQueue.async { [weak self] in
-            self?.processCapturedChunk(chunk)
+        if let monitor {
+            monitor.queue.async { [weak self] in
+                guard self != nil, let pcm = try? Self.makePCMBuffer(from: chunk, format: format) else { return }
+                let age = DispatchTime.now().uptimeNanoseconds - chunk.capturedAtUptimeNanoseconds
+                monitor.receive(pcm, Double(age) / 1_000_000_000)
+            }
+        } else {
+            processingQueue.async { [weak self] in
+                self?.processCapturedChunk(chunk)
+            }
         }
     }
 
@@ -301,7 +347,6 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         processingQueue.sync {
             isProcessingAudio = false
             tapFormat = nil
-            streamBytesPerFrame = 0
             liveAudioEncoder = AudioChunkEncoder()
             if let captureError {
                 stopError = captureError
@@ -398,7 +443,7 @@ final class SystemAudioCaptureService: @unchecked Sendable {
         return max(0, min(1, (decibels + 60) / 60))
     }
 
-    private static func currentProcessObjectID() throws -> AudioObjectID {
+    static func currentProcessObjectID() throws -> AudioObjectID {
         var processID = pid_t(ProcessInfo.processInfo.processIdentifier)
         var processObjectID = AudioObjectID(kAudioObjectUnknown)
         var propertyAddress = AudioObjectPropertyAddress(
